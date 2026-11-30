@@ -442,16 +442,14 @@ export class CourierController {
     for(const [id,{peer}] of this.activities)if(!this.port.state().pending.some(j=>j.body.id===id))this.activity(peer,id,undefined);
     this.refreshRemoteInboxes();
     for(const r of this.port.state().incomingFiles)if(r.source&&this.sourceAllowed(r.source))this.fileReplies.set(r.job.body.id,this.httpReply(r.source));
-    if (!this.port.state().node) { await this.downloadFiles(); this.report('idle', 'disabled'); return; }
+    // Resume accepted incoming files before any outgoing upload or node-health
+    // request can fail. The download pass remains bounded and rotates files.
+    const downloading = new Set<string>();
+    await this.downloadFiles(downloading);
+    if (!this.port.state().node) { this.report('idle', 'disabled'); return; }
     const health = await this.request('/outbox/status', {}).then(status => {
       if (status.address !== this.port.state().node?.address) throw new Error('courier_identity_changed');
       return status;
-    }).catch(async error => {
-      // A file already offered by a different authenticated node can still be
-      // received while this profile's own node is unavailable.
-      this.current();
-      await this.downloadFiles();
-      throw error;
     });
     this.health.queue=readQueueSnapshot(health);
     this.report('connected',health.routes?.localInternet==='connected'?'connected':health.routes?.internet??health.status??'connecting',health.routes?.lan);
@@ -512,6 +510,7 @@ export class CourierController {
       for (const r of this.port.state().incomingFiles)
         if (r.job.body.courier === this.port.state().node!.address) this.fileReplies.set(r.job.body.id, this.httpReply());
     }
+    await this.downloadFiles(downloading);
     await this.reserveGroupPosts(lanOnly, health.routingProtocol === COURIER_ROUTE_PROTOCOL && !lanOnly);
     this.refreshKeyStocks();
     let count = 0; let keyWait = false; let fileWait = false;let sourceFailures=0;
@@ -637,7 +636,6 @@ export class CourierController {
             (error instanceof Error && error.message === 'courier_not_saved')) throw error;
       }
     }
-    await this.downloadFiles();
     await this.replenishPrekeys(health.prekeyPeers);
     await this.pollReceipts();
     this.refreshKeyStocks();
@@ -941,16 +939,16 @@ export class CourierController {
     if(!['canceled','expired'].includes(result.status)) throw Error('courier_cancel_failed');
     await this.finishQueue(job,result.status);
   }
-  private async downloadFiles() {
+  private async downloadFiles(attempted = new Set<string>()) {
     const io = this.port.files; if (!io) return;
     // Each pass is bounded; text, receipts and the other profiles' lifecycle must
     // not sit behind an entire video. Durable local parts survive a browser lock.
-    let downloads = 0;
     const pending = [...this.port.state().incomingFiles], offset = pending.length ? this.downloadOffset % pending.length : 0;
-    this.downloadOffset = offset + 2;
+    if (!attempted.size) this.downloadOffset = offset + 2;
     for (const r of [...pending.slice(offset), ...pending.slice(0, offset)]) {
       const { job, manifest: m } = r, peer = job.body.from, id = job.body.id;
       const group = r.group, groupFiles = this.port.groups?.files;
+      if (attempted.has(id)) continue;
       const allowed = () => this.port.chats().byPeer[peer]?.contact === 'accepted' &&
         (!group || groupFiles?.allowed(group, peer, m.offer) === true);
       const accepted = () => allowed() && (group ? groupFiles?.accepted(group, peer, m.offer) === true : io.accepted(peer, id));
@@ -969,7 +967,8 @@ export class CourierController {
       let cached=(group ? await groupFiles?.load(group) : await io.cached?.(peer,m.offer))??null;this.current();
       if(cached&&(cached.length!==m.offer.size||await attachmentHash(cached)!==m.offer.sha256)){cached.fill(0);cached=null;}this.current();
       if(!allowed() || !cached&&!accepted()){cached?.fill(0);continue;}
-      if(downloads++>=2){cached?.fill(0);this.wake();continue;}
+      if(attempted.size>=2){cached?.fill(0);this.wake();continue;}
+      attempted.add(id);
       for (let n = 0; !cached&&n < 8 && r.nextIndex < m.attachment.chunks; n++) {
         if (!accepted()) break;
         const index = r.nextIndex;

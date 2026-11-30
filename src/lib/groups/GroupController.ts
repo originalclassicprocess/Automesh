@@ -8,11 +8,11 @@ import { GroupMembership } from './GroupMembership';
 import { GroupAttachments, type GroupFilePayload, type GroupFileStore, type StagedGroupFile } from './attachments';
 import { editGroupMentions, parseGroupMentions, type GroupMention } from './mentions';
 import { groupActionToken, groupCanAddress, groupCanEdit, groupRecords, latestGroupAction, parseGroupAction,
-  retainGroupActions, trimGroupHistory, type GroupActionRequest } from './actions';
+  retainGroupActions, type GroupActionRequest } from './actions';
 import { normalizeFileOffer, safeFileName, sameFileOffer, sha256Hex, MAX_FILE_BYTES, type FileOffer } from '$lib/chat/file-transfer';
 import { GROUP_KEY_HISTORY, GROUP_RECEIPT_BATCH, MAX_GROUPS, MAX_GROUP_MEMBERS, groupMembers, groupTitle, isMembershipFrame, parseGroupFrame,
-  GROUP_PREFIX, isGroupFileFrame, validNickname, type GroupFrame, type GroupProfile, type GroupReceipt, type GroupTransport } from './protocol';
-import { epochOf, groupAudience, groupChronology, groupEntryUnread, groupPeers, validPost, type GroupEntry, type GroupNodeStatus, type GroupRoom, type GroupRooms } from './storage';
+  GROUP_PREFIX, GROUP_SYNC_PAGE, GROUP_ACTION_PAGE, isGroupFileFrame, validNickname, type GroupFrame, type GroupProfile, type GroupReceipt, type GroupTransport } from './protocol';
+import { epochOf, groupAudience, groupChronology, groupComposerDraft, groupEntryUnread, groupPeers, validPost, type GroupComposerDraft, type GroupEntry, type GroupNodeStatus, type GroupRoom, type GroupRooms } from './storage';
 
 type GroupMessageFrame = Extract<GroupFrame, { type:'message' }>;
 export type GroupNodeReference = { group: string; hash: string; file?: true };
@@ -60,6 +60,10 @@ export class GroupController {
   private hellos = new Set<string>();
   private welcomed = new Set<string>();
   private peerEpochs = new Map<string, number>();
+  private inventories = new Map<string, { id:string; part:number; epoch:number; at:number; known:string[]; seen:number[]; actions:string[] }>();
+  private sendingInventories = new Set<string>();
+  private pendingDrafts = new Map<string, GroupComposerDraft | undefined>();
+  private savingDrafts = new Map<string, Promise<void>>();
   private readonly membership: GroupMembership;
   private readonly attachments?: GroupAttachments;
   constructor(private readonly port: GroupPort) {
@@ -82,6 +86,34 @@ export class GroupController {
   }
 
   private room(id: string) { return this.port.rooms().find(room => room.id === id); }
+
+  async settled() {
+    await this.tail;
+    for (const [id, draft] of this.pendingDrafts) await this.saveDraft(id, draft ?? { text:'' });
+  }
+
+  saveDraft(id: string, value: GroupComposerDraft): Promise<void> {
+    this.pendingDrafts.set(id, groupComposerDraft(value));
+    const previous = this.savingDrafts.get(id);
+    if (previous) return previous;
+    const saving = this.run(async () => {
+      while (this.pendingDrafts.has(id)) {
+        const draft = this.pendingDrafts.get(id);
+        this.pendingDrafts.delete(id);
+        const room = this.room(id);
+        if (!room || room.departed || room.leaving) return;
+        if (JSON.stringify(room.composerDraft) !== JSON.stringify(draft)) {
+          try { await this.save({ ...room, composerDraft:draft }); }
+          catch (error) {
+            if (!this.pendingDrafts.has(id)) this.pendingDrafts.set(id, draft);
+            throw error;
+          }
+        }
+      }
+    }).finally(() => this.savingDrafts.delete(id));
+    this.savingDrafts.set(id, saving);
+    return saving;
+  }
   private async save(room: GroupRoom, file?: StagedGroupFile, forget = false) {
     if (!this.port.active()) throw new Error('group_inactive');
     const rooms = this.port.rooms();
@@ -189,7 +221,7 @@ export class GroupController {
       const profile = await this.ownProfile(room);
       const { mls, entry } = await encryptGroupPost(room, post, this.port.identity, profile);
       const saved = { ...entry, nodeSince:post.sentAt, ...(attachment ? { fileReady:true as const } : {}) };
-      const next = { ...room, mls, entries:trimGroupHistory(room, [...room.entries, saved]), activityAt:post.sentAt,
+      const next = { ...room, mls, entries:[...room.entries, saved], activityAt:post.sentAt,
         ...(profile ? { profiles:{ ...room.profiles, [profile.by]:profile } } : {}) };
       if (room.actions) next.actions = retainGroupActions(next, room.actions);
       await this.save(next, attachment && { group:id, hash:entry.hash, bytes:attachment.bytes });
@@ -489,14 +521,34 @@ export class GroupController {
       return profile && this.port.allowed(member) ? [profile] : [];
     }) : [];
     await this.deliver(peer, {
-      type:'sync', group, known:room.entries.map(entry => entry.hash), hasWelcome:!!room.welcomeProof,
+      type:'sync', group, known:room.entries.slice(-GROUP_SYNC_PAGE).map(entry => entry.hash), hasWelcome:!!room.welcomeProof,
       epoch:epochOf(room), requestEpoch,
-      seen:room.entries.map(entry => (entry.receipts ?? []).reduce((mask, receipt) => mask | receiptBits(room, entry, receipt), 0)),
-      actionKnown:(room.actions ?? []).map(entry => groupActionToken(entry.hash)).join(''),
+      seen:room.entries.slice(-GROUP_SYNC_PAGE).map(entry => (entry.receipts ?? []).reduce((mask, receipt) => mask | receiptBits(room, entry, receipt), 0)),
+      actionKnown:(room.actions ?? []).slice(-GROUP_ACTION_PAGE).map(entry => groupActionToken(entry.hash)).join(''),
+      paged:true,
       ...(profiles.length ? { profiles } : {}),
     });
     const hashes = room.entries.filter(entry => entry.from === peer && entry.fileReady && !entry.fileNode).map(entry => entry.hash);
-    if (hashes.length) await this.deliver(peer, { type:'file-ack', group, hashes });
+    for (let offset = 0; offset < hashes.length; offset += GROUP_SYNC_PAGE)
+      await this.deliver(peer, { type:'file-ack', group, hashes:hashes.slice(offset, offset + GROUP_SYNC_PAGE) });
+  }
+
+  private async sendInventory(room: GroupRoom, peer: string) {
+    const key = room.id + ':' + peer, epoch = epochOf(room);
+    if (this.sendingInventories.has(key)) return;
+    this.sendingInventories.add(key);
+    const entries = room.entries, actions = room.actions ?? [], id = crypto.randomUUID();
+    const pages = Math.max(1, Math.ceil(entries.length / GROUP_SYNC_PAGE), Math.ceil(actions.length / GROUP_ACTION_PAGE));
+    try {
+      for (let part = 0; part < pages; part++) {
+        if (!this.port.active() || !this.port.transport.ready(peer) || epochOf(this.room(room.id) ?? room) !== epoch) return;
+        const records = entries.slice(part * GROUP_SYNC_PAGE, (part + 1) * GROUP_SYNC_PAGE);
+        await this.deliver(peer, { type:'sync', group:room.id, epoch, hasWelcome:!!room.welcomeProof, paged:true,
+          inventory:{ id, part, last:part === pages - 1 }, known:records.map(entry => entry.hash),
+          seen:records.map(entry => (entry.receipts ?? []).reduce((mask, receipt) => mask | receiptBits(room, entry, receipt), 0)),
+          actionKnown:actions.slice(part * GROUP_ACTION_PAGE, (part + 1) * GROUP_ACTION_PAGE).map(entry => groupActionToken(entry.hash)).join('') });
+      }
+    } finally { this.sendingInventories.delete(key); }
   }
 
   private canShareProfiles(room: GroupRoom) {
@@ -548,6 +600,7 @@ export class GroupController {
       this.peerEpochs.delete(key);
       this.peersWithActions.delete(key);
       this.requestedSync.delete(key);
+      this.inventories.delete(key);
     }
   }
 
@@ -715,6 +768,28 @@ export class GroupController {
           return;
         }
         this.welcomed.add(room.id + ':' + peer);
+        if (frame.inventory) {
+          const { id, part, last } = frame.inventory;
+          let state = this.inventories.get(peerKey);
+          if (part === 0) {
+            state = { id, part:0, epoch, at:Date.now(), known:[], seen:[], actions:[] };
+            this.inventories.set(peerKey, state);
+          }
+          if (!state || state.id !== id || state.part !== part || state.epoch !== epoch ||
+              Date.now() - state.at > 60_000 || state.known.length + frame.known.length > 1_000_000 ||
+              state.actions.length + (frame.actionKnown?.length ?? 0) / 16 > 1_000_000) {
+            this.inventories.delete(peerKey); return;
+          }
+          state.part++; state.known.push(...frame.known); state.seen.push(...frame.seen ?? []);
+          state.actions.push(...frame.actionKnown?.match(/.{16}/g) ?? []);
+          if (last) {
+            this.inventories.delete(peerKey);
+            const actionKnown = state.actions.join('');
+            await this.acknowledge(room, peer, state.known, actionKnown);
+            void this.reply(this.room(room.id)!, peer, state.known, state.seen, actionKnown);
+          }
+          return;
+        }
         await this.acknowledge(room, peer, frame.known, frame.actionKnown);
         let current = this.room(room.id)!;
         if (epoch > (current.memberEpochs?.[peer] ?? 1)) {
@@ -738,7 +813,8 @@ export class GroupController {
             this.relayReceipts(current, added, peer);
           }
         }
-        void this.reply(current, peer, frame.known, frame.seen, frame.actionKnown);
+        if (frame.paged) void this.sendInventory(current, peer);
+        else void this.reply(current, peer, frame.known, frame.seen, frame.actionKnown);
         return;
       }
       if (frame.type === 'ack') { await this.acknowledge(room, peer, [frame.hash]); return; }
@@ -774,7 +850,7 @@ export class GroupController {
       // An accepted carrier already has these ciphertext bytes. Never queue the
       // same packet back to it, or to the original author.
       const received = await this.ownReceived(room, { ...entry, unread:true, route:{ peer, ...(node ? { node } : {}) }, nodeSince:Date.now(), receivedBy:[peer] });
-      const next = { ...room, mls, entries:trimGroupHistory(room, [...room.entries, received]), activityAt:Date.now(),
+      const next = { ...room, mls, entries:[...room.entries, received], activityAt:Date.now(),
         ...(profile && newerProfile(profile, room.profiles?.[profile.by]) ? { profiles:{ ...room.profiles, [profile.by]:profile } } : {}) };
       if (room.actions) next.actions = retainGroupActions(next, room.actions);
       await this.save(next);

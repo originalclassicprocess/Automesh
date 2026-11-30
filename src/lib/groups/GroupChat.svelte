@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { onDestroy, onMount, tick } from 'svelte';
+  import { onDestroy, onMount, tick, untrack } from 'svelte';
   import { tr as i18n, locale } from '$lib/i18n/language';
   import CompactDialog from '$lib/application/CompactDialog.svelte';
   import Avatar from '$lib/chat/Avatar.svelte';
@@ -32,13 +32,13 @@
   import { submitOnEnter } from '$lib/chat/conversation-list';
   import { GROUP_TEXT_BYTES, MAX_GROUP_MEMBERS } from './protocol';
   import { applyGroupEdit, groupCanAddress, groupCanEdit, groupEdits, groupPins, groupReactions, type GroupActionRequest } from './actions';
-  import { groupChronology, groupEntryUnread, type GroupEntry, type GroupRoom } from './storage';
+  import { groupChronology, groupEntryUnread, type GroupComposerDraft, type GroupEntry, type GroupRoom } from './storage';
   import { groupChatEntry, groupDelivery, groupRecipients, type GroupDeliveryPhase } from './presentation';
   import { editGroupMentions, groupMentionParts, mentionQuery, moveGroupMentions, type GroupMention, type MentionEdit } from './mentions';
 
   let { room, self, name, photo, connected, searching, deliveryPhase, blocked, welcomeFailed, contacts, invite, exclude, leave, trackReads, markRead, scroll, jump, accept, send,
     library, loadSticker, manageStickers, sendSticker, autoplay, loadAttachment, obtainAttachment, saveAttachment, previewPack, openPack, saveMedia,
-    canRequestPack, requestPack, canMention, openProfile, forward, forwardDone, hide, update, sync, direct, back }: {
+    canRequestPack, requestPack, canMention, openProfile, forward, forwardDone, hide, update, saveDraft, sync, direct, back }: {
     room: GroupRoom; self: string; name(peer: string): string; photo(peer: string): string;
     connected: ReadonlySet<string>; blocked: boolean; welcomeFailed: boolean;
     searching: ReadonlySet<string>; deliveryPhase(hash: string): GroupDeliveryPhase | undefined;
@@ -62,13 +62,16 @@
     forwardDone: number;
     hide(ids: string[]): Promise<void>;
     update(request: GroupActionRequest): Promise<void>;
+    saveDraft(value: GroupComposerDraft): Promise<void>;
   } = $props();
-  let draft = $state(''), busy = $state(false), failed = $state(false);
+  const savedDraft = untrack(() => room.composerDraft);
+  let draft = $state(savedDraft?.text ?? ''), busy = $state(false), failed = $state(false);
+  let draftFailed = $state(false), draftWrite = 0;
   let transcript = $state<HTMLDivElement>();
   let composer = $state<HTMLTextAreaElement>();
   const componentId = $props.id();
   const mentionMenuId = componentId + '-mentions';
-  let mentions = $state<GroupMention[]>([]);
+  let mentions = $state<GroupMention[]>(savedDraft?.mentions ?? []);
   let query = $state<ReturnType<typeof mentionQuery>>(null), mentionIndex = $state(0);
   let mentionEdit: MentionEdit | undefined, dismissedQuery = '';
   let mentionMenu = $state<HTMLDivElement>();
@@ -76,7 +79,13 @@
   let attachments = $state<File[]>([]), attachmentError = $state('');
   let pickerOpen = $state(false), mobileInput = $state(false);
   const inputPanel = new ComposerInput(() => pickerOpen, open => pickerOpen = open, mobile => mobileInput = mobile);
-  let replyTo = $state('');
+  let replyTo = $state(savedDraft?.replyTo ?? '');
+  $effect(() => {
+    const value = { text:draft, replyTo:replyTo || undefined, mentions:mentions.length ? [...mentions] : undefined };
+    const revision = ++draftWrite;
+    void saveDraft(value).then(() => { if (revision === draftWrite) draftFailed = false; })
+      .catch(() => { if (revision === draftWrite) draftFailed = true; });
+  });
   let routeId = $state('');
   let reactionTarget = $state(''), pinsOpen = $state(false);
   let editDraft = $state<{ id:string; text:string; revision:number }>();
@@ -149,6 +158,24 @@
   const pins = $derived(groupPins(room));
   const ownPin = $derived(pins.find(pin => pin.actor === self)?.targetId);
   const timeline = $derived(groupChronology(room.entries).filter(entry => !entry.hidden).map(entry => applyGroupEdit(entry, edits)));
+  function initialHistoryStart() {
+    const entries = groupChronology(room.entries).filter(entry => !entry.hidden);
+    const anchor = scroll.firstVisible(room.id);
+    const target = entries.findIndex(entry => entry.id === anchor || groupEntryUnread(entry, self));
+    return entries[Math.min(Math.max(0, entries.length - 64), target < 0 ? entries.length : target)]?.id ?? '';
+  }
+  let historyStart = $state(untrack(initialHistoryStart)), loadingHistory = $state(false);
+  const historyOffset = $derived(Math.max(0, timeline.findIndex(entry => entry.id === historyStart)));
+  const rendered = $derived(timeline.slice(historyOffset));
+  async function loadOlder() {
+    if (!historyOffset || loadingHistory) return;
+    const restore = scroll.checkpoint();
+    loadingHistory = true;
+    historyStart = timeline[Math.max(0, historyOffset - 64)].id;
+    await tick();
+    restore();
+    loadingHistory = false;
+  }
   const searchable = $derived(searchOpen ? timeline.map(entry => ({ ...groupChatEntry(entry, self), details:entry.file?.details })) : []);
   const selectedEntries = $derived(timeline.filter(entry => selected.includes(entry.id)));
   const readyFile = (entry: GroupEntry) => !!(entry.fileReady || entry.fileNode || localFiles.has(entry.hash) || entry.from === self);
@@ -271,9 +298,7 @@
     if (!transcript) return;
     const target = unread[0];
     if (target) {
-      const node = transcript.querySelector<HTMLElement>('[data-chat-message-id="' + target.id + '"]');
-      if (node) transcript.scrollTop += node.getBoundingClientRect().top - transcript.getBoundingClientRect().top - 8;
-      reviewHistory();
+      void showOriginal(target.id, 'instant');
     } else jumpToLatest();
   }
 
@@ -312,7 +337,13 @@
     transcript.scrollTo({ top:transcript.scrollTop + offset - Math.max(0, (transcript.clientHeight - node.offsetHeight) / 2), behavior });
   }
 
-  export function showOriginal(id: string, behavior: ScrollBehavior = 'smooth') {
+  export async function showOriginal(id: string, behavior: ScrollBehavior = 'smooth') {
+    const index = timeline.findIndex(entry => entry.id === id);
+    if (index < 0) return;
+    if (index < historyOffset) {
+      historyStart = timeline[Math.max(0, index - 16)].id;
+      await tick();
+    }
     revealMessage(id, window.matchMedia('(prefers-reduced-motion: reduce)').matches ? 'instant' : behavior);
     reviewHistory();
     highlighted = id;
@@ -587,9 +618,15 @@
 
 <div class="message-history">
   <div class="message-scroll" bind:this={transcript} use:scroll={{ peer: room.id, messages: scrollMessages, openToken: 0 }}
-    role="log" aria-label={$i18n.text('Переписка группы')} onwheel={reviewHistory} onpointerdown={reviewHistory}>
+    role="log" aria-label={$i18n.text('Переписка группы')}
+    onwheel={event => { reviewHistory(); if (event.deltaY < 0 && transcript && transcript.scrollTop < 80) void loadOlder(); }}
+    onpointerdown={reviewHistory}>
     {#if room.mls}
-      {#each timeline as message, i (message.id)}
+      {#if historyOffset}
+        <button type="button" class="load-history" disabled={loadingHistory} onclick={() => void loadOlder()}>{$i18n.text('Загрузить предыдущие сообщения')}</button>
+      {/if}
+      {#each rendered as message, localIndex (message.id)}
+        {@const i = localIndex + historyOffset}
         {@const original = message.replyTo ? byId.get(message.replyTo) : undefined}
         {@const delivery = groupDelivery(room, message, self, readyFile(message), deliveryPhase(message.hash), searching)}
         {@const sent = message.sentAt === undefined ? undefined : new Date(message.sentAt)}
@@ -598,7 +635,7 @@
         {@const addressable = canAddress(message)}
         {@const pinned = ownPin === message.id}
         {@const messageReactions = reactions.get(message.id)}
-        {#if sent && dates[i] !== dates[i - 1]}
+        {#if sent && (localIndex === 0 || dates[i] !== dates[i - 1])}
           <HistoryDivider timestamp={message.sentAt} />
         {/if}
         <div data-chat-message-id={message.id} use:observeRead={message}>
@@ -741,6 +778,7 @@
       {/each}
     </div>
   {/if}
+  {#if draftFailed}<small role="alert">{$i18n.text('Не удалось сохранить черновик. Не закрывайте приложение и повторите ввод.')}</small>{/if}
   <form class="composer" onsubmit={event => { event.preventDefault(); submit(); }}>
     <input class="attachment-input" type="file" multiple bind:this={attachmentInput} aria-label={$i18n.text('Выбрать файлы для отправки')}
       onchange={event => { stage(Array.from(event.currentTarget.files ?? [])); event.currentTarget.value = ''; }} />

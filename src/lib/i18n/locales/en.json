@@ -3431,5 +3431,7 @@
   "m_812c219a2cd9": "Chat history will be removed from this device.",
   "m_80b57b637ed8": "Leave and delete chat",
   "m_f739a41fd78b": "Pin chat",
-  "m_be66d2cdb846": "Unpin chat"
+  "m_be66d2cdb846": "Unpin chat",
+  "m_480d5538d274": "Load earlier messages",
+  "m_e06802749d2b": "Could not save the draft. Keep the app open and try editing again."
 }

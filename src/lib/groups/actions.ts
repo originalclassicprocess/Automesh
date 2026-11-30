@@ -1,6 +1,6 @@
 import { isReactionEmoji, REACTIONS } from '$lib/chat/reactions';
 import type { ReactionView } from '$lib/chat/message-updates';
-import { GROUP_ACTION_HISTORY, GROUP_HISTORY, GROUP_TEXT_BYTES, groupEpoch, uuid } from './protocol';
+import { GROUP_TEXT_BYTES, groupEpoch, uuid } from './protocol';
 import { parseGroupMentions, type GroupMention } from './mentions';
 import type { GroupEntry, GroupRoom } from './storage';
 
@@ -62,15 +62,7 @@ export function retainGroupActions(room: GroupRoom, records: readonly GroupEntry
     else if (!messages.has(action.targetId)) pending.push(record);
     else (action.kind === 'edit' ? pinsAndEdits : reactions).push(record);
   }
-  return [...reactions, ...pinsAndEdits, ...pending.slice(-32)].slice(-GROUP_ACTION_HISTORY);
-}
-
-export function trimGroupHistory(room: GroupRoom, entries: GroupEntry[]): GroupEntry[] {
-  if (entries.length <= GROUP_HISTORY) return entries;
-  const pinned = new Set(groupPins(room).map(({ targetId }) => targetId));
-  const keep = new Set(entries.filter(entry => pinned.has(entry.id)).map(entry => entry.id));
-  for (let i = entries.length - 1; i >= 0 && keep.size < GROUP_HISTORY; i--) keep.add(entries[i].id);
-  return entries.filter(entry => keep.has(entry.id));
+  return [...reactions, ...pinsAndEdits, ...pending.slice(-32)];
 }
 
 export function groupPins(room: GroupRoom) {

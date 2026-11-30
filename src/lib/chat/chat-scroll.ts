@@ -139,5 +139,5 @@ export function createChatScroll(options: {
       }
     };
   };
-  return Object.assign(action, { checkpoint(){return captureCurrent?.()??(()=>{});},clear() { epoch++; positions.clear();captureCurrent=undefined; options.onJump(false, 0); } });
+  return Object.assign(action, { firstVisible(peer:string){return positions.get(peer)?.anchors[0]?.id;},checkpoint(){return captureCurrent?.()??(()=>{});},clear() { epoch++; positions.clear();captureCurrent=undefined; options.onJump(false, 0); } });
 }
