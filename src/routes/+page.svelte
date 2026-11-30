@@ -5421,6 +5421,7 @@ async function initializeChat() {
       if (groupActive() && !groupWelcomeErrors.has(id)) groupWelcomeErrors = new Set([...groupWelcomeErrors, id]);
     },
     nodeEnabled:() => courierState.enabled && !!courierState.node,
+    lanOnly:()=>networkSettings.internetEnabled===false,
     trackTransfer: (group, hash) => {
       const token = Symbol(), key = groupFileStorageId(group, hash);
       setGroupWork(token, key, 'sending');
@@ -5593,6 +5594,10 @@ async function initializeChat() {
     nextChat.onOfflineBundle((peer, value) => worker.accept(peer, value));
     const courier = new CourierController({ address, identity, lanOnly: () => networkSettings.internetEnabled === false,
       groups:{
+        shared:{posts:()=>groups.sharedNodePosts(),eligible:ref=>groups.canStoreShared(ref),
+          receive:(peer,job,node)=>groups.receiveSharedNode(peer,job,node),
+          record:(ref,statuses,storage)=>groups.recordSharedNodeState(ref,statuses,storage),
+          activity:(ref,active)=>setGroupWork('shared:'+ref.hash,groupFileStorageId(ref.group,ref.hash),active?'sending':undefined)},
         posts:file => groups.nodePosts(file), eligible:(ref, peer) => groups.canStoreOnNode(ref, peer),
         release:(ref, peer) => groups.canReleaseNodeCopy(ref, peer),
         searching:(post, active) => setGroupWork('reserve:' + post.id, groupFileStorageId(post.group, post.hash), active ? 'searching' : undefined),

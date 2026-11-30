@@ -2,6 +2,7 @@ import { isValidAccountId } from '$lib/addressing/bech32m.js';
 import { normalizeFileOffer, type FileOffer } from '$lib/chat/file-transfer';
 import { parseGroupMentions, type GroupMention } from './mentions';
 import { parseGroupAction, retainGroupActions, type GroupAction } from './actions';
+import { parseGroupFileKey, parseGroupSeal, type GroupFileKey, type GroupNodeSeal } from './node-object';
 import { digest, encodedMls, GROUP_TEXT_BYTES, groupEpoch, groupMembers, groupTitle, GROUP_CHANGE_HISTORY, MAX_GROUPS, MAX_GROUP_MEMBERS, parseGroupFrame, parseGroupProfile, uuid,
   validGroupProof, validGroupReceipt, type GroupCommit, type GroupFrame, type GroupLeave, type GroupOffer, type GroupPlan, type GroupProfile, type GroupProof, type GroupReceipt } from './protocol';
 
@@ -14,16 +15,19 @@ export function groupComposerDraft(value: unknown): GroupComposerDraft | undefin
   const parsed = parseGroupMentions(text, mentions);
   return text || uuid(replyTo) ? { text, ...(uuid(replyTo) ? { replyTo } : {}), ...(parsed?.length ? { mentions:parsed } : {}) } : undefined;
 }
-export type GroupPost = { id: string; from: string; text: string; sentAt?: number; replyTo?: string; after?: string[]; forwarded?: true; file?: FileOffer; mentions?: GroupMention[]; action?: GroupAction };
-export type GroupNodeStatus = 'stored' | 'delivered' | 'finished';
+export type GroupPost = { id: string; from: string; text: string; sentAt?: number; replyTo?: string; after?: string[]; forwarded?: true; file?: FileOffer; nodeFile?:GroupFileKey; mentions?: GroupMention[]; action?: GroupAction };
+export type GroupNodeStatus = 'stored' | 'delivered' | 'finished' | 'expired' | 'canceled';
 export type GroupRoute = { peer: string; node?: string };
 export type GroupEntry = GroupPost & { hash: string; packet: string; audience?: string[]; epoch?: number; unread?: true; route?: GroupRoute; nodeSince?: number;
+  nodeSeal?:GroupNodeSeal;
+  nodeStorage?:{courier:string;custodian:string;expiresAt:number;status:'uploading'|'stored'|'acknowledged'|'expired'|'canceled'};
   nodeStatus?: Record<string, GroupNodeStatus>; nodeFileStatus?: Record<string, GroupNodeStatus>; fileNode?: string; fileRequested?: true;
   fileReady?: true; hidden?: true; fileReceivedBy?: string[]; receivedBy?: string[]; receipts?: GroupReceipt[] };
 export type GroupRoom = {
   id: string; title: string; owner: string; members: string[];
   draft?: GroupKeyDraft; keys: Record<string, string>; welcome?: string; mls?: string; entries: GroupEntry[]; actions?: GroupEntry[];
   activityAt?: number;
+  nodeSequence?:number;
   composerDraft?: GroupComposerDraft;
   epoch?: number;
   departed?: string;
@@ -134,9 +138,10 @@ export const validPost = (value: unknown): value is GroupPost => {
   const post = value as GroupPost;
   if (!uuid(post.id) || !isValidAccountId(post.from) || typeof post.text !== 'string') return false;
   if (post.action !== undefined) return post.text === '' && !!parseGroupAction(post.action) &&
-    !post.file && !post.replyTo && !post.after && !post.forwarded && !post.mentions;
+    !post.file && !post.nodeFile && !post.replyTo && !post.after && !post.forwarded && !post.mentions;
   return !!post.text.trim() && post.text.length <= GROUP_TEXT_BYTES && encoder.encode(post.text).length <= GROUP_TEXT_BYTES &&
-    (post.file === undefined || groupFileOffer(post.file, post.id) !== null);
+    (post.file === undefined || groupFileOffer(post.file, post.id) !== null) &&
+    (post.nodeFile === undefined || !!post.file && !!parseGroupFileKey(post.nodeFile) && post.nodeFile.attachment.size===post.file.size);
 };
 
 export function restoreGroups(value: unknown): GroupRooms {
@@ -152,18 +157,23 @@ export function restoreGroups(value: unknown): GroupRooms {
     const restoreRecords = (records: unknown, controls = false): GroupEntry[] =>
       (Array.isArray(records) ? records as GroupEntry[] : []).filter(entry => validPost(entry) && !!entry.action === controls &&
       (groupMembers(entry.audience) ? entry.audience : members).includes(entry.from) &&
-      digest(entry.hash) && encodedMls(entry.packet, 6000)).map(entry => {
+      digest(entry.hash) && encodedMls(entry.packet, 8192)).map(entry => {
       const audience = groupMembers(entry.audience) ? entry.audience : members;
       const file = groupFileOffer(entry.file, entry.id);
       const action = parseGroupAction(entry.action);
       const mentions = parseGroupMentions(entry.text, entry.mentions)?.filter(([, , peer]) => peer !== entry.from && audience.includes(peer));
       const restoreNodeStatus = (statuses?: Record<string, GroupNodeStatus>) => Object.fromEntries(audience.flatMap(peer => {
         const value = statuses?.[peer];
-        return peer !== entry.from && (value === 'stored' || value === 'delivered' || value === 'finished') ? [[peer, value]] : [];
+        return peer !== entry.from && (value === 'stored' || value === 'delivered' || value === 'finished' || value==='expired' || value==='canceled') ? [[peer, value]] : [];
       }));
       return {
         id:entry.id, from:entry.from, text:entry.text, hash:entry.hash, packet:entry.packet, audience,
         ...(file ? { file } : {}),
+        ...(file && parseGroupFileKey(entry.nodeFile) ? {nodeFile:parseGroupFileKey(entry.nodeFile)} : {}),
+        ...(parseGroupSeal(entry.nodeSeal) ? {nodeSeal:parseGroupSeal(entry.nodeSeal)} : {}),
+        ...(entry.nodeStorage&&isValidAccountId(entry.nodeStorage.courier)&&isValidAccountId(entry.nodeStorage.custodian)&&groupTimestamp(entry.nodeStorage.expiresAt)&&
+            ['uploading','stored','acknowledged','expired','canceled'].includes(entry.nodeStorage.status)
+          ? {nodeStorage:{courier:entry.nodeStorage.courier,custodian:entry.nodeStorage.custodian,expiresAt:entry.nodeStorage.expiresAt,status:entry.nodeStorage.status}} : {}),
         ...(action ? { action } : {}),
         ...(mentions?.length ? { mentions } : {}),
         epoch:groupEpoch(entry.epoch) ? entry.epoch : 1,
@@ -218,6 +228,7 @@ export function restoreGroups(value: unknown): GroupRooms {
       offer:storedFrame(raw.offer, 'group-offer', raw.id),
       plan, changes,
       ...(Number.isSafeInteger(raw.activityAt) && raw.activityAt > 0 ? { activityAt:raw.activityAt } : {}),
+      ...(Number.isSafeInteger(raw.nodeSequence)&&raw.nodeSequence>=0?{nodeSequence:raw.nodeSequence}:{}),
       ...(encodedMls(raw.mls, 1048576) ? { mls:raw.mls } : {}),
       ...(encodedMls(raw.welcome) ? { welcome:raw.welcome } : {}),
       ...(encodedMls(raw.welcome) && validGroupProof(raw.welcomeProof) ? { welcomeProof:raw.welcomeProof } : {}),

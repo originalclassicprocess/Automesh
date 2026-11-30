@@ -3433,5 +3433,11 @@
   "m_f739a41fd78b": "Pin chat",
   "m_be66d2cdb846": "Unpin chat",
   "m_480d5538d274": "Load earlier messages",
-  "m_e06802749d2b": "Could not save the draft. Keep the app open and try editing again."
+  "m_e06802749d2b": "Could not save the draft. Keep the app open and try editing again.",
+  "m_eef59338e27d": "Shared copy for members at the time of sending",
+  "m_becb7e21102f": "Stored until",
+  "m_be96f86222ce": "The copy is deleted after everyone receives it or after 7 days. Reading is not required.",
+  "m_e4f69cb1c169": "Shared copy deleted: every recipient confirmed saving it.",
+  "m_e7194991cb2f": "Stored for other members",
+  "m_3c6d7412fe53": "A group message uses one slot for all recipients. A file also uses one file slot. Usage is charged to the first uploader."
 }

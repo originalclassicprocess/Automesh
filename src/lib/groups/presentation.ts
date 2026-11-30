@@ -11,14 +11,16 @@ export function groupChatEntry(entry: GroupEntry, self: string, ready = false): 
     } : {}) };
 }
 
-export function groupRecipients(room: GroupRoom, entry: GroupEntry) {
+export function groupRecipients(room: GroupRoom, entry: GroupEntry, now=Date.now()) {
   const recipients = groupAudience(room, entry).filter(peer => peer !== entry.from);
   const accepted = new Set(entry.receivedBy);
   const read = new Set(entry.receipts?.filter(receipt => receipt.state === 'read').map(receipt => receipt.by));
   for (const receipt of entry.receipts ?? []) accepted.add(receipt.by);
   const files = new Set(entry.fileReceivedBy);
   return recipients.map(peer => {
-    const cardNode = entry.nodeStatus?.[peer], fileNode = entry.nodeFileStatus?.[peer];
+    const expired=entry.nodeStorage&&entry.nodeStorage.expiresAt<=now;
+    const cardNode = expired&&entry.nodeStatus?.[peer]==='stored'?'expired':entry.nodeStatus?.[peer];
+    const fileNode = expired&&entry.nodeFileStatus?.[peer]==='stored'?'expired':entry.nodeFileStatus?.[peer];
     const file = files.has(peer) || fileNode === 'delivered';
     const card = accepted.has(peer) || cardNode === 'delivered' || file;
     return { peer, card, file, cardNode, fileNode, read:read.has(peer),
@@ -28,10 +30,10 @@ export function groupRecipients(room: GroupRoom, entry: GroupEntry) {
 }
 
 export function groupDelivery(room: GroupRoom, entry: GroupEntry, self: string, ready = false,
-  activity?: GroupDeliveryPhase, searching?: ReadonlySet<string>): { status:MessageStatus; count?: string } {
+  activity?: GroupDeliveryPhase, searching?: ReadonlySet<string>,now=Date.now()): { status:MessageStatus; count?: string } {
   const message = groupChatEntry(entry, self, ready);
   if (entry.from !== self) return { status:messageStatus(message) };
-  const recipients = groupRecipients(room, entry);
+  const recipients = groupRecipients(room, entry,now);
   const total = recipients.length;
   const received = recipients.filter(peer => peer.received).length;
   const stored = recipients.filter(peer => peer.stored).length;
@@ -49,6 +51,10 @@ export function groupDelivery(room: GroupRoom, entry: GroupEntry, self: string, 
     'success', received + stored === total ? undefined : `${stored}/${total}`);
   if (received) return result('✓', 'Получено', 'Часть участников получила сообщение целиком. Чтобы остальные могли получить его, оставьте приложение открытым.',
     'success', `${received}/${total}`);
+  if(recipients.some(peer=>(entry.file?peer.fileNode:peer.cardNode)==='expired'))
+    return result('◷','Срок хранения истёк','Нода удалила общую копию по сроку. Локальная копия осталась; её можно отправить заново.','error');
+  if(recipients.some(peer=>(entry.file?peer.fileNode:peer.cardNode)==='canceled'))
+    return result('×','Отменено вами','Нода подтвердила удаление общей копии. Уже полученные копии остаются у участников.','error');
   if (activity === 'sending')
     return result('↑', 'Отправляем', 'Идёт передача. Оставьте приложение открытым до подтверждения.', 'waiting');
   if (activity === 'searching' || recipients.some(({ peer }) => room.members.includes(peer) && searching?.has(peer)))

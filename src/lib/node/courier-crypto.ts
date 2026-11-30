@@ -11,6 +11,7 @@ import {validateKeySource,validateKeyLifetime,validateAllocation} from './courie
 import {isValidAccountId} from '$lib/addressing/bech32m.js';
 import {validateRecipientGrant} from './recipient-inbox.js';
 import {importP256Private} from './p256-private';
+import type { GroupNodeSeal } from '$lib/groups/node-object';
 const suite = new CipherSuite({ kem: new DhkemP256HkdfSha256(), kdf: new HkdfSha256(), aead: new Aes256Gcm() });
 const hex = (v: Uint8Array) => [...v].map(x => x.toString(16).padStart(2, '0')).join('');
 const raw = (v: string) => Uint8Array.from(v.match(/../g)!, x => parseInt(x, 16));
@@ -24,6 +25,8 @@ export type CourierRoute = Signed<{ protocol: string; from: string; to: string; 
   signalingUrl: string; issuedAt: number; expiresAt: number }>;
 export type RecipientGrant=Signed<{protocol:string;from:string;to:string;courier:string;nodeId:string;issuedAt:number;expiresAt:number}>;
 export type QueueSource=KeySource&{address:string;grant:RecipientGrant};
+export type GroupQueueSource=KeySource&{address:string;groupQueue:true};
+export type DeliverySource=QueueSource|GroupQueueSource;
 export function validateQueueSource(value:unknown,from:string,to:string,allowExpired=false):QueueSource{
   if(!value||typeof value!=='object')throw Error('invalid_courier_source');
   const source=value as QueueSource;validateKeySource({url:source.url,nodeId:source.nodeId});
@@ -34,7 +37,7 @@ export function validateQueueSource(value:unknown,from:string,to:string,allowExp
 export type CourierBundle = Signed<{ protocol: string; from: string; to: string; expiresAt: number; keys: { id: string; publicKey: string }[];
   deliveryTtlMs?:number;retainUntil?:number;consumedKeys?:string[];requestKeys?:boolean;groupPosts?:true;groupRelay?:true;groupFiles?:true;keySource?:KeySource;senderQueue?:QueueSource;attachmentProtocol?: string; maxFileBytes?: number; route?: CourierRoute }>;
 export type CourierPacket = Signed<{ protocol: string; from: string; to: string; id: string; keyId: string; timestamp: number; expiresAt: number; enc: string; cipher: string }>;
-export type CourierJob = Signed<{ protocol: string; from: string; to: string; courier: string; id: string; expiresAt: number; packet: string; lanOnly?: boolean; attachment?: Attachment; route?: CourierRoute }>;
+export type CourierJob = Signed<{ protocol: string; from: string; to: string; courier: string; id: string; expiresAt: number; packet: string; lanOnly?: boolean; attachment?: Attachment; route?: CourierRoute; shared?:GroupNodeSeal }>;
 export type CourierHop = Signed<{ protocol: string; courier: string; digest: string; id: string }>;
 export type CourierReceipt = Signed<{ protocol: string; from: string; to: string; id: string; digest: string }>;
 export async function signCourier<T>(purpose: string, body: T, identity: IdentityProvider): Promise<Signed<T>> {

@@ -6,6 +6,9 @@ import { acceptGroupWelcome, createGroupKey, decryptGroupPost, encryptGroupPost,
   signGroupProfile, signGroupReceipt, signGroupWelcome, validateJoinKey, verifyGroupProfile, verifyGroupReceipt, verifyGroupWelcome } from './mls';
 import { GroupMembership } from './GroupMembership';
 import { GroupAttachments, type GroupFilePayload, type GroupFileStore, type StagedGroupFile } from './attachments';
+import { createGroupFileKey, createGroupSeal, groupNodeManifest, validGroupSealFor, type GroupSharedPost, type GroupNodeSeal } from './node-object';
+import { verifyCourier, type CourierJob } from '$lib/node/courier-crypto';
+import { base64, unbase64 } from '$lib/node/offline-crypto';
 import { editGroupMentions, parseGroupMentions, type GroupMention } from './mentions';
 import { groupActionToken, groupCanAddress, groupCanEdit, groupRecords, latestGroupAction, parseGroupAction,
   retainGroupActions, type GroupActionRequest } from './actions';
@@ -15,8 +18,9 @@ import { GROUP_KEY_HISTORY, GROUP_RECEIPT_BATCH, MAX_GROUPS, MAX_GROUP_MEMBERS, 
 import { epochOf, groupAudience, groupChronology, groupComposerDraft, groupEntryUnread, groupPeers, validPost, type GroupComposerDraft, type GroupEntry, type GroupNodeStatus, type GroupRoom, type GroupRooms } from './storage';
 
 type GroupMessageFrame = Extract<GroupFrame, { type:'message' }>;
-export type GroupNodeReference = { group: string; hash: string; file?: true };
-export type GroupNodePost = GroupNodeReference & { id: string; peer: string; content: string; relay: boolean; offer?: FileOffer };
+export type GroupNodeReference = { group: string; hash: string; file?: true; shared?:true };
+export type GroupNodePost = GroupNodeReference & { id: string; peer: string; content: string; relay: boolean; offer?: FileOffer; sealed?:true };
+const messageFrame=(group:string,entry:GroupEntry):GroupMessageFrame=>({type:'message',group,packet:entry.packet,...entry.nodeSeal?{seal:entry.nodeSeal}:{}});
 const encoder = new TextEncoder();
 const availableSince = (entry: GroupEntry) => entry.nodeSince ?? entry.sentAt;
 const replayOrder = (a: GroupEntry, b: GroupEntry) =>
@@ -33,6 +37,7 @@ type GroupPort = {
   nickname?(): string;
   readsEnabled?(): boolean;
   nodeEnabled?(): boolean;
+  lanOnly?(): boolean;
   rooms(): GroupRooms;
   save(rooms: GroupRooms, file?: StagedGroupFile, forgetGroup?: string): Promise<void>;
   trackTransfer?(group: string, hash: string): () => void;
@@ -212,20 +217,22 @@ export class GroupController {
       const previous = new Map(groupChronology(room?.entries ?? []).filter(entry => room?.members.includes(entry.from))
         .map(entry => [entry.from, entry.id]));
       const after = [...previous.values()];
+      const nodeFile=room?.mls&&room.members.length>1&&file&&attachment
+        ? await createGroupFileKey(room,file,attachment.bytes,this.port.self) : undefined;
       const post = { id:postId, from:this.port.self, text:trimmedText || file?.name || '', sentAt:Date.now(), replyTo,
         ...(after.length ? { after } : {}),
         ...(forwarded ? { forwarded:true as const } : {}),
-        ...(file ? { file } : {}), ...(moved?.length ? { mentions:moved } : {}) };
+        ...(file ? { file } : {}), ...(nodeFile?{nodeFile}:{}), ...(moved?.length ? { mentions:moved } : {}) };
       if (!room?.mls || (room.plan && !room.plan.key) || room.leaving || !validPost(post)) throw new Error('group_message_unavailable');
       if (replyTo !== undefined && !room.entries.some(entry => entry.id === replyTo)) throw new Error('group_reply_unavailable');
       const profile = await this.ownProfile(room);
       const { mls, entry } = await encryptGroupPost(room, post, this.port.identity, profile);
-      const saved = { ...entry, nodeSince:post.sentAt, ...(attachment ? { fileReady:true as const } : {}) };
-      const next = { ...room, mls, entries:[...room.entries, saved], activityAt:post.sentAt,
+      const saved = { ...entry, nodeSeal:await createGroupSeal(id,entry,this.port.identity,this.port.lanOnly?.(),(room.nodeSequence??0)+1), nodeSince:post.sentAt, ...(attachment ? { fileReady:true as const } : {}) };
+      const next = { ...room, mls, nodeSequence:(room.nodeSequence??0)+1, entries:[...room.entries, saved], activityAt:post.sentAt,
         ...(profile ? { profiles:{ ...room.profiles, [profile.by]:profile } } : {}) };
       if (room.actions) next.actions = retainGroupActions(next, room.actions);
       await this.save(next, attachment && { group:id, hash:entry.hash, bytes:attachment.bytes });
-      this.relay(next, { type:'message', group:id, packet:entry.packet });
+      this.relay(next, messageFrame(id,saved));
       for (const peer of groupPeers(next, this.port.self)) {
         if (this.peerEpochs.get(id + ':' + peer) !== epochOf(next)) void this.hello(next, peer);
       }
@@ -262,9 +269,10 @@ export class GroupController {
       if (!action) throw new Error(request.kind === 'edit' ? 'message_too_large' : 'group_message_unavailable');
       const now = Date.now();
       const { mls, entry } = await encryptGroupPost(room, { id:crypto.randomUUID(), from, text:'', sentAt:now, action }, this.port.identity);
-      const next = { ...room, mls, actions:retainGroupActions(room, [...room.actions ?? [], { ...entry, nodeSince:now }]) };
+      const saved={...entry,nodeSeal:await createGroupSeal(group,entry,this.port.identity,this.port.lanOnly?.(),(room.nodeSequence??0)+1),nodeSince:now};
+      const next = { ...room, mls, nodeSequence:(room.nodeSequence??0)+1, actions:retainGroupActions(room, [...room.actions ?? [], saved]) };
       await this.save(next);
-      this.relay(next, { type:'message', group, packet:entry.packet });
+      this.relay(next, messageFrame(group,saved));
       for (const peer of groupPeers(next, from)) {
         if (!this.peersWithActions.has(group + ':' + peer)) void this.hello(next, peer);
       }
@@ -362,11 +370,54 @@ export class GroupController {
         if (file) jobKey.push('file');
         const hex = bytesToHex(sha256(encoder.encode(JSON.stringify(jobKey))));
         const id = hex.slice(0, 8) + '-' + hex.slice(8, 12) + '-5' + hex.slice(13, 16) + '-8' + hex.slice(17, 20) + '-' + hex.slice(20, 32);
-        const frame: GroupMessageFrame = { type:'message', group:room.id, packet:entry.packet };
+        const frame = messageFrame(room.id,entry);
         yield { ...ref, id, peer, content:GROUP_PREFIX + JSON.stringify(frame), relay,
+          ...(entry.nodeSeal?{sealed:true as const}:{}),
           ...(file ? { file:true, offer:entry.file } : {}) };
       }
     }
+  }
+
+  *sharedNodePosts():Iterable<GroupSharedPost> {
+    if(!this.port.active()||!this.port.nodeEnabled?.())return;
+    for(const room of this.port.rooms())for(const entry of groupRecords(room).sort(replayOrder)) {
+      const seal=entry.nodeSeal;
+      if(!seal||!this.canStoreShared({group:room.id,hash:entry.hash,shared:true,...entry.file?{file:true as const}:{}}))continue;
+      const manifest=entry.file?groupNodeManifest(room.id,entry):undefined;
+      if(entry.file&&!manifest)continue;
+      yield {group:room.id,hash:entry.hash,packet:entry.packet,seal,...manifest?{manifest}:{}};
+    }
+  }
+  canStoreShared(ref:GroupNodeReference) {
+    const room=this.room(ref.group),entry=room&&groupRecords(room).find(e=>e.hash===ref.hash),seal=entry?.nodeSeal;
+    if(!this.port.active()||!this.port.nodeEnabled?.()||!room?.mls||room.departed||room.leaving||room.plan&&!room.plan.key||
+        !entry||!seal||!seal.body.members.includes(this.port.self)||!room.members.includes(this.port.self)||
+        seal.body.expiresAt<=Date.now()||Date.now()-(availableSince(entry)??Date.now())<2000)return false;
+    if(entry.file && !entry.fileReady && entry.from!==this.port.self)return false;
+    return seal.body.members.some(peer=>peer!==entry.from&&peer!==this.port.self&&
+      (entry.file ? !entry.fileReceivedBy?.includes(peer)&&entry.nodeFileStatus?.[peer]!=='delivered' :
+        !entry.receivedBy?.includes(peer)&&!entry.receipts?.some(r=>r.by===peer)&&entry.nodeStatus?.[peer]!=='delivered'));
+  }
+  async receiveSharedNode(peer:string,job:CourierJob,node:string) {
+    const seal=job.body.shared;
+    if(!seal||!seal.body.members.includes(this.port.self)||seal.body.author===this.port.self)return;
+    const raw=unbase64(job.body.packet),packet=btoa(String.fromCharCode(...raw));raw.fill(0);
+    // The author proof, not a relay's private-contact relationship, authorizes
+    // this group payload. Keep the actual custodian in delivery metadata.
+    if(!this.port.allowed(seal.body.author))return;
+    await this.receive(seal.body.author,{type:'message',group:seal.body.group,packet,seal},node);
+    const room=this.room(seal.body.group),entry=room&&groupRecords(room).find(e=>e.hash===seal.body.hash);
+    if(!room||!entry||!await validGroupSealFor(room.id,entry,seal))return;
+    await this.run(async()=>{
+      const current=this.room(room.id)!,field=entry.action?'actions':'entries';
+      const post=current[field]?.find(e=>e.hash===entry.hash);
+      if(post&&!post.hidden)await this.save({...current,[field]:current[field]!.map(e=>e===post?{...e,route:{peer,node},
+        nodeStorage:{courier:node,custodian:peer,expiresAt:job.body.expiresAt,status:'stored' as const}}:e)});
+    });
+    const ref:GroupNodeReference={group:room.id,hash:entry.hash,shared:true,...entry.file?{file:true}:{}};
+    const manifest=entry.file?groupNodeManifest(room.id,{...entry,nodeSeal:seal}):undefined;
+    if(entry.file&&!manifest)return;
+    return {ref,...manifest?{manifest}:{}};
   }
 
   recordNodeStatus(ref: GroupNodeReference, peer: string, status: GroupNodeStatus) {
@@ -381,6 +432,17 @@ export class GroupController {
       await this.save({ ...room, [field]:room[field]!.map(post => post === entry ? updated : post) });
     });
   }
+  recordSharedNodeState(ref:GroupNodeReference,statuses:Record<string,GroupNodeStatus>,storage:NonNullable<GroupEntry['nodeStorage']>) {
+    return this.run(async()=>{
+      const room=this.room(ref.group),entry=room&&groupRecords(room).find(e=>e.hash===ref.hash),seal=entry?.nodeSeal;
+      if(!room||!entry||!seal||!seal.body.members.includes(storage.custodian)||storage.expiresAt>seal.body.expiresAt)return;
+      const update=(before:GroupEntry['nodeStatus'])=>({...before,...Object.fromEntries(Object.entries(statuses).filter(([peer])=>
+        peer!==entry.from&&seal.body.members.includes(peer)&&before?.[peer]!=='delivered'))});
+      const next={...entry,nodeStorage:storage,nodeStatus:update(entry.nodeStatus),...ref.file?{nodeFileStatus:update(entry.nodeFileStatus)}:{}};
+      if(JSON.stringify(next)===JSON.stringify(entry))return;
+      const field=entry.action?'actions':'entries';await this.save({...room,[field]:room[field]!.map(e=>e===entry?next:e)});
+    });
+  }
 
   async receiveNodePost(peer: string, frame: GroupMessageFrame, node: string) {
     if (!this.port.active() || !this.port.contact(peer) || !this.port.allowed(peer)) return false;
@@ -391,13 +453,15 @@ export class GroupController {
   }
 
   nodeFileOffer(ref: GroupNodeReference, peer: string, offer: FileOffer): FileOffer | undefined {
-    if (!this.port.active() || !this.port.contact(peer) || !this.port.allowed(peer)) return;
+    if (!this.port.active() || !ref.shared&&(!this.port.contact(peer)||!this.port.allowed(peer))) return;
     const room = this.room(ref.group);
-    if (!room?.mls || room.departed || room.leaving || (room.plan && !room.plan.key) || !room.members.includes(peer) ||
+    if (!room?.mls || room.departed || room.leaving || (room.plan && !room.plan.key) || !ref.shared&&!room.members.includes(peer) ||
         !room.members.includes(this.port.self)) return;
     const entry = room.entries.find(value => value.hash === ref.hash);
+    if(ref.shared&&(!entry?.nodeSeal||!this.port.allowed(entry.nodeSeal.body.author)))return;
     const normalized = normalizeFileOffer(offer);
-    if (entry?.file && normalized && room.members.includes(entry.from) && epochOf(room) - (entry.epoch ?? 1) < GROUP_KEY_HISTORY &&
+    if (entry?.file && normalized && (ref.shared ? !!entry.nodeSeal&&entry.nodeSeal.body.members.includes(peer) : room.members.includes(entry.from)) &&
+        epochOf(room) - (entry.epoch ?? 1) < GROUP_KEY_HISTORY &&
         groupAudience(room, entry).includes(peer) && groupAudience(room, entry).includes(this.port.self) &&
         sameFileOffer(normalizeFileOffer({ ...entry.file, id:offer.id })!, normalized)) return entry.file;
   }
@@ -528,7 +592,7 @@ export class GroupController {
       paged:true,
       ...(profiles.length ? { profiles } : {}),
     });
-    const hashes = room.entries.filter(entry => entry.from === peer && entry.fileReady && !entry.fileNode).map(entry => entry.hash);
+    const hashes = room.entries.filter(entry => entry.from === peer && entry.fileReady).map(entry => entry.hash);
     for (let offset = 0; offset < hashes.length; offset += GROUP_SYNC_PAGE)
       await this.deliver(peer, { type:'file-ack', group, hashes:hashes.slice(offset, offset + GROUP_SYNC_PAGE) });
   }
@@ -647,7 +711,7 @@ export class GroupController {
     for (const entry of messages) {
       if (!ready()) return;
       if (entry.action && !this.room(room.id)?.actions?.some(current => current.hash === entry.hash)) continue;
-      await this.deliver(peer, { type:'message', group:room.id, packet:entry.packet });
+      await this.deliver(peer, messageFrame(room.id,entry));
     }
     if (!seen) return;
     const missing = shareable.flatMap(entry => (entry.receipts ?? []).filter(receipt => {
@@ -715,7 +779,9 @@ export class GroupController {
       if (!room || room.departed || room.offer && !room.mls) return;
       if (!room.members.includes(peer)) {
         if (frame.type === 'sync') void this.membership.sync(room, peer, frame.epoch ?? 1);
-        return;
+        const seal=frame.type==='message'&&frame.seal;
+        if(!node||!seal||!seal.body.members.includes(peer)||!seal.body.members.includes(this.port.self))return;
+        try{await verifyCourier(seal,'group-object',seal.body.author);}catch{return;}
       }
       if (frame.type === 'join') {
         const ownsGroup = room.owner === this.port.self;
@@ -827,16 +893,25 @@ export class GroupController {
         return;
       }
       if (frame.type === 'receipts') { await this.receiveReceipts(room, peer, frame.receipts); return; }
+      if(frame.type!=='message')return;
       if (room.plan && !room.plan.key) return;
       const hash = await groupPacketHash(frame.packet);
       const records = groupRecords(room);
       const known = records.find(entry => entry.hash === hash);
       if (known) {
+        if(frame.seal && !known.nodeSeal && await validGroupSealFor(room.id,known,frame.seal)) {
+          const field=known.action?'actions':'entries';
+          await this.save({...room,[field]:room[field]!.map(e=>e===known?{...e,nodeSeal:frame.seal}:e)});
+        }
         if (known.action) void this.deliver(peer, { type:'ack', group:room.id, hash });
         else if (known.from !== this.port.self) void this.deliver(known.from, { type:'ack', group:room.id, hash });
         return;
       }
       const { mls, entry, profile } = await decryptGroupPost(room, frame.packet, hash);
+      if(frame.seal) {
+        if(!await validGroupSealFor(room.id,entry,frame.seal))return;
+        (entry as GroupEntry).nodeSeal=frame.seal;
+      }
       if (entry.from === this.port.self || (node && !groupAudience(room, entry).includes(peer)) ||
           records.some(item => item.id === entry.id)) return;
       if (entry.action) {
@@ -844,7 +919,7 @@ export class GroupController {
         const next = { ...room, mls, actions:retainGroupActions(room, [...room.actions ?? [], accepted]) };
         await this.save(next);
         void this.deliver(peer, { type:'ack', group:room.id, hash });
-        if (next.actions.includes(accepted)) this.relay(next, { type:'message', group:room.id, packet:entry.packet }, peer);
+        if (next.actions.includes(accepted)) this.relay(next, messageFrame(room.id,accepted), peer);
         return true;
       }
       // An accepted carrier already has these ciphertext bytes. Never queue the
@@ -855,7 +930,7 @@ export class GroupController {
       if (room.actions) next.actions = retainGroupActions(next, room.actions);
       await this.save(next);
       void this.deliver(entry.from, { type:'ack', group:room.id, hash });
-      this.relay(next, { type:'message', group:room.id, packet:entry.packet }, peer);
+      this.relay(next, messageFrame(room.id,received), peer);
       this.relayReceipts(next, received.receipts ?? []);
     }).catch(() => {
       // A replay, malformed MLS packet or closed account never changes the room.

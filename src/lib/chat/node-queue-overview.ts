@@ -25,6 +25,11 @@ export function groupQueueChats(rooms: readonly GroupRoom[], state: CourierState
   phase: (group: string, hash: string) => GroupDeliveryPhase | undefined,
   storedIds?: ReadonlySet<string>): NodeQueueChat[] {
   const queued = new Map<string, { stored:number; expiresAt:number }>();
+  for(const pending of state.sharedQueue?.pending??[]) {
+    if(pending.batch.from!==self||pending.batch.courier!==state.node?.address||pending.custodian&&pending.custodian!==self)continue;
+    const stored=storedIds?.has(pending.batch.id.replaceAll('-',''))??pending.stored===true;
+    queued.set(pending.ref.group+':'+pending.ref.hash,{stored:stored?1:0,expiresAt:pending.batch.expiresAt});
+  }
   for (const { body } of state.pending) {
     const ref = state.groupJobs?.[body.id];
     if (!ref || body.from !== self || body.courier !== state.node?.address) continue;

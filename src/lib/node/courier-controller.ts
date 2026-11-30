@@ -16,8 +16,12 @@ import type {RemoteKeyStock} from './key-stock';
 import { pruneCourierOutbox, type CourierState } from './courier-state';
 import { GROUP_PREFIX, parseGroupFrame, type GroupFrame } from '$lib/groups/protocol';
 import type { GroupNodePost, GroupNodeReference } from '$lib/groups/GroupController';
-import type { GroupNodeStatus } from '$lib/groups/storage';
-import { createAttachmentManifest, decryptAttachmentPart, encryptAttachmentPart, attachmentHash, FILE_CONTENT_PREFIX, EPHEMERAL_FILE_PREFIX, validateManifest } from './attachment-crypto';
+import type { GroupNodeStatus, GroupEntry } from '$lib/groups/storage';
+import { createAttachmentManifest, decryptAttachmentPart, encryptAttachmentPart, attachmentHash, FILE_CONTENT_PREFIX, EPHEMERAL_FILE_PREFIX, validateManifest, validateSharedManifest, type AttachmentManifest } from './attachment-crypto';
+import { SharedGroupOutbox, emptySharedQueue } from './shared-group-outbox';
+import { GROUP_QUEUE_PROTOCOL, groupQueueId } from './group-queue-protocol';
+import { parseGroupSeal, type GroupSharedPost } from '$lib/groups/node-object';
+import type { DeliverySource, GroupQueueSource } from './courier-crypto';
 import { ATTACHMENT_PROTOCOL, FILE_POLICY_BYTES } from './attachment-protocol.js';
 import { manifestContent, type CourierFileIO } from './courier-files';
 import type { FileOffer } from '$lib/chat/file-transfer';
@@ -28,7 +32,7 @@ import {isFreshIncoming,notifyCommittedIncoming,type CommittedIncomingListener} 
 import { emptyDeliveryDiagnostics, deliveryFailure, type DeliveryDiagnostics } from './delivery-diagnostics';
 export type CourierDelivery = { from: string; job: CourierJob; hop: CourierHop };
 export type CourierReply = ((id: string, receipt: string) => unknown) & {
-  source?:QueueSource;
+  source?:DeliverySource;
   pull?: boolean;
   chunk?(request: import('./offline-crypto').Signed<{ protocol: string; from: string; to: string; id: string; index: number; requestId: string; expiresAt: number }>, signal: AbortSignal): Promise<Uint8Array>;
 };
@@ -44,6 +48,12 @@ type Port = { address: string; identity: IdentityProvider; state(): CourierState
     searching?(post: GroupNodePost, active: boolean): void;
     status(ref: GroupNodeReference, peer: string, status: GroupNodeStatus): Promise<void>;
     receive(peer: string, frame: Extract<GroupFrame, { type:'message' }>, node: string): Promise<boolean>;
+    shared?:{
+      posts():Iterable<GroupSharedPost>;eligible(ref:GroupNodeReference):boolean;
+      receive(peer:string,job:CourierJob,node:string):Promise<{ref:GroupNodeReference;manifest?:AttachmentManifest}|undefined>;
+      record(ref:GroupNodeReference,statuses:Record<string,GroupNodeStatus>,storage:NonNullable<GroupEntry['nodeStorage']>):Promise<void>;
+      activity?(ref:GroupNodeReference,active:boolean):void;
+    };
     files?: {
       load(ref: GroupNodeReference): Promise<Uint8Array | null>;
       receive(peer: string, frame: Extract<GroupFrame, { type:'message' }>, node: string, offer: FileOffer): Promise<GroupNodeReference | undefined>;
@@ -104,9 +114,21 @@ export class CourierController {
   private prekeysRevoked=new Set<string>();
   private prekeysRevokeChecked=new Map<string,number>();
   private keySourceRetryAt=new Map<string,{at:number;issue:DeliveryIssue}>();
-  constructor(private port: Port) {}
+  private sharedOutbox?:SharedGroupOutbox;
+  private groupPolls=new Map<string,Promise<void>>();
+  private groupInboxes=new Map<string,{at:number;cursor:string}>();
+  private sharedSupported=false;
+  constructor(private port: Port) {
+    const groups=port.groups;
+    if(groups?.shared&&groups.files)this.sharedOutbox=new SharedGroupOutbox({
+      identity:port.identity,address:port.address,active:()=>this.active,enabled:()=>port.state().enabled,node:()=>port.state().node,
+      state:()=>port.state().sharedQueue??emptySharedQueue(),update:sharedQueue=>this.update({...port.state(),sharedQueue}),
+      persist:()=>this.persist(),request:(path,body)=>this.request(path,body),pace:ms=>this.pace(ms),wake:()=>this.wake(),error:value=>port.error(value),
+      groups:{posts:()=>groups.shared!.posts(),eligible:ref=>groups.shared!.eligible(ref),
+        record:(ref,statuses,storage)=>groups.shared!.record(ref,statuses,storage),load:ref=>groups.files!.load(ref),activity:(ref,active)=>groups.shared!.activity?.(ref,active)} });
+  }
   stop() { for(const [id,{peer}] of this.activities)this.activity(peer,id,undefined);this.active = false; this.abort.abort(); clearTimeout(this.timer); this.fileReplies.clear();for(const timer of this.directReplies.values())clearTimeout(timer);this.directReplies.clear(); }
-  settled() { return Promise.allSettled([this.chain,...this.stockPolls.values(),...this.remotePolls.values(),this.cleanupRun]); }
+  settled() { return Promise.allSettled([this.chain,...this.stockPolls.values(),...this.remotePolls.values(),...this.groupPolls.values(),this.cleanupRun]); }
   private current() { if (!this.active) throw new Error('courier_session_closed'); }
   private serial(work: () => Promise<void>) {
     if (!this.active || this.queued >= 32) return Promise.reject(new Error('courier_busy'));
@@ -170,7 +192,7 @@ export class CourierController {
   }
   configure(node: NonNullable<CourierState['node']>, enabled: boolean) { return this.serial(async () => {
     const s = this.port.state();
-    if (s.pending.length && s.node?.address !== node.address) throw new Error('courier_change_pending');
+    if ((s.pending.length||s.sharedQueue?.pending.length) && s.node?.address !== node.address) throw new Error('courier_change_pending');
     // Temporarily use the proposed endpoint; revert on failure, never lose reserved jobs.
     this.update({ ...s, node });
     try { const status = await this.request('/outbox/status', {});
@@ -369,6 +391,7 @@ export class CourierController {
     const limit = file ? 2 : 4;
     let count = 0, sourceFailures = 0;
     for (const post of groups.posts(file)) {
+      if(post.sealed&&this.sharedSupported&&this.sharedOutbox)continue;
       const current = this.port.state();
       if (count >= limit || current.pending.length >= 100 || Object.keys(current.used).length >= 4096 ||
           file && Object.keys(current.outgoingFiles).length >= 16) break;
@@ -441,6 +464,7 @@ export class CourierController {
     for (const id of this.uploaded) if (!this.port.state().pending.some(j => j.body.id === id)) this.uploaded.delete(id);
     for(const [id,{peer}] of this.activities)if(!this.port.state().pending.some(j=>j.body.id===id))this.activity(peer,id,undefined);
     this.refreshRemoteInboxes();
+    this.refreshGroupInboxes();
     for(const r of this.port.state().incomingFiles)if(r.source&&this.sourceAllowed(r.source))this.fileReplies.set(r.job.body.id,this.httpReply(r.source));
     // Resume accepted incoming files before any outgoing upload or node-health
     // request can fail. The download pass remains bounded and rotates files.
@@ -452,6 +476,7 @@ export class CourierController {
       return status;
     });
     this.health.queue=readQueueSnapshot(health);
+    this.sharedSupported=health.groupQueueProtocol===GROUP_QUEUE_PROTOCOL;
     this.report('connected',health.routes?.localInternet==='connected'?'connected':health.routes?.internet??health.status??'connecting',health.routes?.lan);
     this.releaseDeliveredCopies(health.inventoryProtocol==='automesh-outbox-inventory-v1');
     this.port.usage?.((health.bytes ?? 0) + (health.attachments?.bytes ?? 0),health.attachments?.files ?? 0);
@@ -511,6 +536,7 @@ export class CourierController {
         if (r.job.body.courier === this.port.state().node!.address) this.fileReplies.set(r.job.body.id, this.httpReply());
     }
     await this.downloadFiles(downloading);
+    await this.sharedOutbox?.poll(health,lanOnly);
     await this.reserveGroupPosts(lanOnly, health.routingProtocol === COURIER_ROUTE_PROTOCOL && !lanOnly);
     this.refreshKeyStocks();
     let count = 0; let keyWait = false; let fileWait = false;let sourceFailures=0;
@@ -653,16 +679,29 @@ export class CourierController {
     .catch(error => { this.trace({ failure: deliveryFailure(error) }); throw error; }); }
   private async acceptDelivery(data: CourierDelivery, reply: CourierReply) {
     const { job, hop } = data; validateCourierJob(job, data.from);
-    if (job.body.to !== this.port.address || this.port.chats().byPeer[job.body.from]?.contact !== 'accepted') return;
+    const shared=job.body.shared;
+    if (job.body.to !== this.port.address || !shared&&this.port.chats().byPeer[job.body.from]?.contact !== 'accepted') return;
     await verifyCourier(job, 'job', job.body.from); this.current();
+    if(shared){
+      if(!this.port.groups?.shared||!parseGroupSeal(shared)||!shared.body.members.includes(this.port.address)||shared.body.author===this.port.address||
+          !shared.body.members.includes(job.body.from)||job.body.id!==groupQueueId(shared)||job.body.expiresAt!==shared.body.expiresAt||job.body.lanOnly!==shared.body.lanOnly||
+          JSON.stringify(job.body.attachment)!==JSON.stringify(shared.body.attachment))throw Error('invalid_group_batch');
+      await verifyCourier(shared,'group-object',shared.body.author);this.current();
+      const bytes=unbase64(job.body.packet);
+      try{if(await attachmentHash(bytes)!==shared.body.hash)throw Error('invalid_group_batch');}finally{bytes.fill(0);}
+    }
     const digest = await cipherDigest(job.body.packet);
     if (hop?.body?.protocol !== COURIER_PROTOCOL || hop.body.id !== job.body.id || hop.body.courier !== data.from || hop.body.digest !== digest) throw new Error('invalid_courier_hop');
     await verifyCourier(hop, 'hop', data.from); this.current();
     this.trace({ envelopeAt: Date.now() });
     const ack = this.port.state().acks.find(a => a.id === job.body.id);
     if (ack) {
-      if (ack.digest !== digest || ack.sender !== job.body.from) throw new Error('courier_replay_conflict');
-      await this.persist(); this.port.error(''); await reply(ack.id.replaceAll('-', ''), ack.receipt); this.current();
+      if (ack.digest !== digest || !shared&&ack.sender !== job.body.from) throw new Error('courier_replay_conflict');
+      // The same author-signed shared ciphertext can be backed by different
+      // custodians/nodes. Reuse durable saving, but bind the receipt to this one.
+      const receipt=shared&&ack.sender!==job.body.from?JSON.stringify(await signCourier('receipt',{
+        protocol:COURIER_PROTOCOL,from:this.port.address,to:job.body.from,id:job.body.id,digest},this.port.identity)):ack.receipt;
+      this.current();await this.persist(); this.port.error(''); await reply(ack.id.replaceAll('-', ''), receipt); this.current();
       this.fileReplies.delete(job.body.id);
       if (job.body.attachment && this.port.files) {
         try { await this.port.files.cleanup(job.body.from, job.body.id, job.body.attachment.chunks); this.current(); } catch { this.current(); }
@@ -672,9 +711,31 @@ export class CourierController {
     if (job.body.attachment && !reply.chunk) throw new Error('attachment_relay_update_required');
     const pendingFile = this.port.state().incomingFiles.find(r => r.job.body.id === job.body.id);
     if (pendingFile) {
-      if (pendingFile.job.body.packet !== job.body.packet || pendingFile.job.body.from !== job.body.from || JSON.stringify(pendingFile.job.body.attachment) !== JSON.stringify(job.body.attachment)) throw new Error('courier_replay_conflict');
+      if (pendingFile.job.body.packet !== job.body.packet || !shared&&pendingFile.job.body.from !== job.body.from || JSON.stringify(pendingFile.job.body.attachment) !== JSON.stringify(job.body.attachment)||
+          shared&&JSON.stringify(pendingFile.job.body.shared)!==JSON.stringify(shared)) throw new Error('courier_replay_conflict');
+      if(shared){
+        if(pendingFile.job.body.from!==job.body.from){
+          await this.port.files!.cleanup(pendingFile.job.body.from,job.body.id,job.body.attachment!.chunks);this.current();
+          pendingFile.nextIndex=0;
+        }
+        pendingFile.job=job;pendingFile.hop=hop;
+      }
       if(reply.source)pendingFile.source=reply.source;
       this.fileReplies.set(job.body.id, reply); await this.persist(); return;
+    }
+    if(shared){
+      const accepted=await this.port.groups!.shared!.receive(job.body.from,job,data.from);this.current();
+      if(!accepted)throw Error('group_node_not_saved');
+      if(job.body.attachment){
+        if(!this.port.files||!reply.chunk||!accepted.manifest||this.port.state().incomingFiles.length>=16)throw Error('invalid_attachment_manifest');
+        const manifest=validateSharedManifest(accepted.manifest,job.body.from,this.port.address,job.body.id,shared);
+        this.update({...this.port.state(),incomingFiles:[...this.port.state().incomingFiles,{job,hop,manifest,nextIndex:0,group:accepted.ref,...reply.source?{source:reply.source}:{}}]});
+        await this.persist();this.fileReplies.set(job.body.id,reply);this.wake();return;
+      }
+      if(this.port.state().acks.length>=2000)throw Error('courier_ack_limit');
+      const receipt=JSON.stringify(await signCourier('receipt',{protocol:COURIER_PROTOCOL,from:this.port.address,to:job.body.from,id:job.body.id,digest},this.port.identity));this.current();
+      this.update({...this.port.state(),acks:[...this.port.state().acks,{id:job.body.id,sender:job.body.from,digest,receipt,expiresAt:job.body.expiresAt}]});
+      await this.persist();await reply(job.body.id.replaceAll('-',''),receipt);this.current();return;
     }
     const raw: CourierPacket = JSON.parse(new TextDecoder().decode(unbase64(job.body.packet)));
     const key = this.port.state().keys.find(k => k.id === raw.body?.keyId);
@@ -723,10 +784,13 @@ export class CourierController {
     await reply(job.body.id.replaceAll('-', ''), receipt); this.current();
     this.trace({ receiptAt: Date.now() });
   }
-  private httpReply(source?:QueueSource): CourierReply {
+  private httpReply(source?:DeliverySource): CourierReply {
     const parts = new Map<number, Uint8Array>(); let attachmentId = '';
     let nextChunkRequest = 0;
-    const request=(path:string,value:Record<string,unknown>)=>source?this.requestAt(source,path.replace('/inbox/','/receive/'),{...value,grant:source.grant},true):this.request(path,value);
+    const request=(path:string,value:Record<string,unknown>)=>source
+      ? 'groupQueue' in source ? this.requestAt(source,path.replace('/inbox/file/parts','/group-inbox/parts').replace('/inbox/ack','/group-inbox/ack'),value,true)
+        : this.requestAt(source,path.replace('/inbox/','/receive/'),{...value,grant:source.grant},true)
+      : this.request(path,value);
     return Object.assign(async (id: string, receipt: string) => {
       const result = await request('/inbox/ack', { id, receipt });
       if (result.acknowledged !== true) throw new Error('invalid_courier_receipt');
@@ -794,6 +858,31 @@ export class CourierController {
       })().catch(error=>{if(this.active)this.trace({remoteInboxFailure:`Не удалось получить очередь ноды собеседника. ${deliveryFailure(error)}`});})
         .finally(()=>this.remotePolls.delete(key));
       this.remotePolls.set(key,task);
+    }
+  }
+  private refreshGroupInboxes(){
+    if(!this.port.groups?.shared)return;
+    const sources=new Map<string,GroupQueueSource>(),own=this.port.state().node;
+    if(own)sources.set(own.url+'|'+own.nodeId,{...own,groupQueue:true});
+    for(const bundle of Object.values(this.port.state().bundles)){
+      const source=bundle.body.senderQueue;
+      if(source&&this.sourceAllowed(source))sources.set(source.url+'|'+source.nodeId,{url:source.url,nodeId:source.nodeId,address:source.address,groupQueue:true});
+    }
+    for(const [key,source]of sources){
+      if(this.groupPolls.size>=2)break;
+      if(this.groupPolls.has(key)||Date.now()-(this.groupInboxes.get(key)?.at??0)<5000)continue;
+      const previous=this.groupInboxes.get(key);this.groupInboxes.set(key,{at:Date.now(),cursor:previous?.cursor??''});
+      const task=(async()=>{
+        const result=await this.requestAt(source,'/group-inbox/list',{cursor:previous?.cursor??''},true);this.current();
+        if(result.protocol!=='automesh-inbox-v1'||!Array.isArray(result.deliveries)||result.deliveries.length>8||typeof result.cursor!=='string'||result.cursor!==''&&!/^[a-f0-9]{32}$/.test(result.cursor))throw Error('invalid_group_queue_status');
+        for(const data of result.deliveries){
+          if(data?.from!==source.address||!data.job?.body?.shared)throw Error('invalid_group_batch');
+          try{await this.receive(data,this.httpReply(source));}catch(error){this.current();if(!(error instanceof Error&&error.message==='group_node_not_saved'))throw error;}
+        }
+        this.groupInboxes.set(key,{at:Date.now(),cursor:result.cursor});
+        if(result.deliveries.length||result.cursor)this.wake();
+      })().catch(error=>{if(this.active)this.trace({remoteInboxFailure:deliveryFailure(error)});}).finally(()=>this.groupPolls.delete(key));
+      this.groupPolls.set(key,task);
     }
   }
   private async uploadFile(job: CourierJob): Promise<boolean> {
@@ -949,7 +1038,7 @@ export class CourierController {
       const { job, manifest: m } = r, peer = job.body.from, id = job.body.id;
       const group = r.group, groupFiles = this.port.groups?.files;
       if (attempted.has(id)) continue;
-      const allowed = () => this.port.chats().byPeer[peer]?.contact === 'accepted' &&
+      const allowed = () => (group?.shared || this.port.chats().byPeer[peer]?.contact === 'accepted') &&
         (!group || groupFiles?.allowed(group, peer, m.offer) === true);
       const accepted = () => allowed() && (group ? groupFiles?.accepted(group, peer, m.offer) === true : io.accepted(peer, id));
       if (job.body.expiresAt <= Date.now()) {
@@ -960,7 +1049,9 @@ export class CourierController {
       if (!reply?.chunk || !allowed()) continue;
       let receiptSent = false, fileCommitted = false;
       try {
-      validateCourierJob(job, job.body.courier); validateManifest(m, peer, this.port.address, id);
+      validateCourierJob(job, job.body.courier);
+      if(job.body.shared)validateSharedManifest(m,peer,this.port.address,id,job.body.shared);
+      else validateManifest(m, peer, this.port.address, id);
       if (job.body.to !== this.port.address || r.hop.body.id !== id || r.hop.body.courier !== job.body.courier || r.hop.body.digest !== await cipherDigest(job.body.packet)) throw new Error('invalid_courier_hop');
       if (JSON.stringify(m.attachment) !== JSON.stringify(job.body.attachment)) throw new Error('invalid_attachment_manifest');
       await verifyCourier(job, 'job', peer); await verifyCourier(r.hop, 'hop', job.body.courier); this.current();
