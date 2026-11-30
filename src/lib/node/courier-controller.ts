@@ -696,8 +696,12 @@ export class CourierController {
     this.trace({ envelopeAt: Date.now() });
     const ack = this.port.state().acks.find(a => a.id === job.body.id);
     if (ack) {
-      if (ack.digest !== digest || ack.sender !== job.body.from) throw new Error('courier_replay_conflict');
-      await this.persist(); this.port.error(''); await reply(ack.id.replaceAll('-', ''), ack.receipt); this.current();
+      if (ack.digest !== digest || !shared&&ack.sender !== job.body.from) throw new Error('courier_replay_conflict');
+      // The same author-signed shared ciphertext can be backed by different
+      // custodians/nodes. Reuse durable saving, but bind the receipt to this one.
+      const receipt=shared&&ack.sender!==job.body.from?JSON.stringify(await signCourier('receipt',{
+        protocol:COURIER_PROTOCOL,from:this.port.address,to:job.body.from,id:job.body.id,digest},this.port.identity)):ack.receipt;
+      this.current();await this.persist(); this.port.error(''); await reply(ack.id.replaceAll('-', ''), receipt); this.current();
       this.fileReplies.delete(job.body.id);
       if (job.body.attachment && this.port.files) {
         try { await this.port.files.cleanup(job.body.from, job.body.id, job.body.attachment.chunks); this.current(); } catch { this.current(); }
@@ -707,7 +711,15 @@ export class CourierController {
     if (job.body.attachment && !reply.chunk) throw new Error('attachment_relay_update_required');
     const pendingFile = this.port.state().incomingFiles.find(r => r.job.body.id === job.body.id);
     if (pendingFile) {
-      if (pendingFile.job.body.packet !== job.body.packet || pendingFile.job.body.from !== job.body.from || JSON.stringify(pendingFile.job.body.attachment) !== JSON.stringify(job.body.attachment)) throw new Error('courier_replay_conflict');
+      if (pendingFile.job.body.packet !== job.body.packet || !shared&&pendingFile.job.body.from !== job.body.from || JSON.stringify(pendingFile.job.body.attachment) !== JSON.stringify(job.body.attachment)||
+          shared&&JSON.stringify(pendingFile.job.body.shared)!==JSON.stringify(shared)) throw new Error('courier_replay_conflict');
+      if(shared){
+        if(pendingFile.job.body.from!==job.body.from){
+          await this.port.files!.cleanup(pendingFile.job.body.from,job.body.id,job.body.attachment!.chunks);this.current();
+          pendingFile.nextIndex=0;
+        }
+        pendingFile.job=job;pendingFile.hop=hop;
+      }
       if(reply.source)pendingFile.source=reply.source;
       this.fileReplies.set(job.body.id, reply); await this.persist(); return;
     }

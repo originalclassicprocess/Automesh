@@ -4,7 +4,7 @@ import type { GroupEntry, GroupNodeStatus } from '$lib/groups/storage';
 import { deliveryFailure } from './delivery-diagnostics';
 import { parseGroupSeal, type GroupNodeSeal, type GroupSharedPost } from '$lib/groups/node-object';
 import { base64, unbase64, cipherDigest } from './offline-crypto';
-import { encryptAttachmentPart, validateSharedManifest, type AttachmentManifest } from './attachment-crypto';
+import { attachmentHash, encryptAttachmentPart, validateSharedManifest, type AttachmentManifest } from './attachment-crypto';
 import { signCourier, verifyCourier, type CourierJob } from './courier-crypto';
 import { GROUP_QUEUE_PROTOCOL, groupQueueId, groupQueueBody, groupQueueRecipients, validateGroupBatch } from './group-queue-protocol';
 import { COURIER_TTL, courierId } from './courier-protocol';
@@ -56,6 +56,24 @@ export class SharedGroupOutbox {
       received.push(peer);
     }
     if(result.status==='acknowledged'&&received.length!==members.length)throw Error('invalid_group_queue_status');
+    // A node/client may stop between committing a relay's object and applying
+    // its self-receipt. Reconcile it from durable local data, not only start/put.
+    if(result.status==='stored'&&members.includes(this.port.address)&&!received.includes(this.port.address)){
+      let saved=true;
+      if(p.manifest){
+        const bytes=await this.port.groups.load(p.ref);this.current();
+        try{saved=!!bytes&&bytes.length===p.manifest.offer.size&&await attachmentHash(bytes)===p.manifest.offer.sha256;this.current();}
+        finally{bytes?.fill(0);}
+      }
+      if(saved){
+        const receipt=JSON.stringify(await signCourier('receipt',{protocol:'automesh-courier-v1',from:this.port.address,to:result.custodian,
+          id:b.id,digest:await cipherDigest(b.packet)},this.port.identity));this.current();
+        const answer=await this.port.request('/group-inbox/ack',{id:b.id.replaceAll('-',''),receipt});this.current();
+        if(answer?.acknowledged!==true)throw Error('invalid_group_queue_status');
+        received.push(this.port.address);
+        if(received.length===members.length)result={...result,status:'acknowledged'};
+      }
+    }
     const statuses:Record<string,GroupNodeStatus>={};
     for(const peer of members){
       const phase=received.includes(peer)?'delivered':result.status==='stored'?'stored':result.status==='expired'?'expired':result.status==='canceled'?'canceled':undefined;

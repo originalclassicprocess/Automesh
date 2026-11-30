@@ -30,15 +30,18 @@ Disposable-account integration tests run the real disk node and authenticated
 HTTP boundary with real MLS clients. They cover text and consecutive files,
 offline author delivery, guest recipients, another member backing up a file,
 quota accounting, partial upload/download restart, corrupt chunks, retry, and
-deletion on the last receipt. Node tests cover nine recipients, forged audience,
+deletion on the last receipt. Additional regressions cover a lost relay
+self-receipt and replacement custody: an already saved file is acknowledged to
+the new custodian without downloading it twice. Node tests cover nine recipients, forged audience,
 cross-recipient ACK/access, signed expiry/scope, ordered pagination after ACK,
 route-based delivery, and retention cleanup. The route test exercises runtime
 dispatch with captured frames; it is not a physical home-node network test.
 
 Physical iPhone/iPad and Windows home-node acceptance remains unverified.
 
-Local validation: 1,607 client/server tests passed, one skipped; 94 node tests
-passed, 22 platform-specific tests skipped on this Windows host. Type/Svelte and
+Validation covers the full client/server suite and focused custody-recovery
+regressions; 94 node tests passed, 22 platform-specific tests skipped on this
+Windows host. Type/Svelte and
 translation checks, release dependency audit, canonical-source verification,
 client and server-node builds, PWA shell and production-wrapper checks passed.
 Chromium at 320 and 390 px verified separate own/relayed message/file quotas,

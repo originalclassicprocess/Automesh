@@ -38,7 +38,7 @@ async function fixture() {
     s.members=accounts.slice(0,2).map(a=>({address:a.address,publicKey:a.publicKey,senders:[]}));});
   const source={url:'https://node.example',nodeId:service.state.value.nodeId,address:service.courier.address};
   const rooms:GroupRooms[]=[[],[],[]], files=accounts.map(()=>new Map<string,Uint8Array>()),parts=accounts.map(()=>new Map<string,Uint8Array>());
-  let direct=true,authorOnline=true,corruptParts=false;
+  let direct=true,authorOnline=true,corruptParts=false,interruptSelfAck=false;
   const states:CourierState[]=accounts.map(()=>emptyCourierState()),workers:CourierController[]=[],calls:{actor:number;path:string}[]=[];
   const groups=accounts.map((account,index)=>new GroupController({self:account.address,identity:account.identity,
     active:()=>index!==0||authorOnline,contact:()=>true,allowed:()=>true,rooms:()=>rooms[index],nodeEnabled:()=>true,
@@ -49,6 +49,8 @@ async function fixture() {
   }));
   async function api(index:number,path:string,body:unknown) {
     calls.push({actor:index,path});
+    const interrupt=interruptSelfAck&&index===1&&path==='/outbox/group/put';
+    if(interrupt){interruptSelfAck=false;const copy={...body as Record<string,unknown>};delete copy.selfReceipt;body=copy;}
     // Respect the production proof/request rate budget even on fast loopback.
     await new Promise(resolve=>setTimeout(resolve,20));
     const a=accounts[index],raw=JSON.stringify(body),digest=await sha256Hex(new TextEncoder().encode(raw));
@@ -57,6 +59,7 @@ async function fixture() {
       signature:Buffer.from(await a.identity.sign(nodeProofBytes(challenge.nodeId,a.address,challenge.challenge,'POST',path,digest))).toString('hex')};
     const response=await fetch(url+path,{method:'POST',headers:{'Content-Type':'application/json','X-Automesh-Proof':Buffer.from(JSON.stringify(proof)).toString('base64url')},body:raw});
     const result=await response.json();if(!response.ok)throw Object.assign(Error(result.error),{limit:result.limit});
+    if(interrupt)throw Error('simulated_disconnect_after_node_commit');
     if(corruptParts&&index===1&&path==='/group-inbox/parts'&&result.parts?.length){
       const bytes=Buffer.from(result.parts[0].cipher,'base64url');bytes[0]^=1;result.parts[0].cipher=bytes.toString('base64url');
     }
@@ -99,7 +102,7 @@ async function fixture() {
       const host='127.0.0.1:'+next.address().port;hosts.push(host);url='http://'+host;
       expect(service.state.value.nodeId).toBe(source.nodeId);expect(service.courier.address).toBe(source.address);
     },
-    corrupt:(enabled:boolean)=>{corruptParts=enabled;},
+    corrupt:(enabled:boolean)=>{corruptParts=enabled;},interruptSelfReceipt:()=>{interruptSelfAck=true;},
     disconnect:()=>{direct=false;},offline:()=>{direct=false;authorOnline=false;},online:()=>{authorOnline=true;},
     close:async()=>{workers.forEach(c=>c.stop());await Promise.all(workers.map(c=>c.settled()));groups.forEach(g=>g.close());
       await service.close();accounts.forEach(a=>a.identity.dispose());await rm(root,{recursive:true,force:true});},
@@ -214,5 +217,46 @@ it('does not save or ACK a corrupted node chunk, then automatically retries the 
     expect(await f.groups[1].readFile(f.group,hash)).toEqual(bytes);
     expect(f.states[1].incomingFiles).toHaveLength(0);expect(f.states[1].acks).toHaveLength(1);
     expect(f.service.courier.attachments.stats().files).toBe(1); // last recipient still offline
+  }finally{await f.close();}
+},60000);
+
+it('recovers a relay self-receipt after disconnect between node file commit and ACK without reuploading the object',async()=>{
+  const f=await fixture();
+  try{
+    const bytes=new Uint8Array(2048).fill(19),id=await f.groups[0].send(f.group,'Relay interrupted',undefined,{name:'relay-interrupted.bin',mime:'application/octet-stream',bytes});
+    await vi.waitFor(()=>expect(f.rooms[1][0].entries.some(e=>e.id===id)).toBe(true));
+    const hash=f.rooms[0][0].entries.find(e=>e.id===id)!.hash;await f.groups[1].obtainFile(f.group,hash);
+    f.offline();await new Promise(resolve=>setTimeout(resolve,2100));
+    f.states[1]={...f.states[1],node:f.source,enabled:true};f.interruptSelfReceipt();const initial=f.worker(1);await f.poll(initial);initial.stop();
+    let record=f.service.courier.groups.records.values().next().value;
+    expect(record.status).toBe('stored');expect(Object.keys(record.receipts)).toHaveLength(0);
+    f.states[1]=restoreCourierState(JSON.parse(JSON.stringify(f.states[1])));await f.restartNode();
+    await f.poll(f.worker(1));record=f.service.courier.groups.records.values().next().value;
+    expect(Object.keys(record.receipts)).toEqual([f.accounts[1].address]);
+    expect(f.calls.filter(c=>c.actor===1&&c.path==='/outbox/group/start')).toHaveLength(1);
+    expect(f.calls.filter(c=>c.actor===1&&c.path==='/outbox/file/part')).toHaveLength(1);
+    await f.sourceFor(2,1);const receiver=f.worker(2);await f.poll(receiver);await f.poll(receiver);
+    expect(await f.groups[2].readFile(f.group,hash)).toEqual(bytes);expect(f.service.courier.attachments.stats().files).toBe(0);
+  }finally{await f.close();}
+},60000);
+
+it('acknowledges a replacement custodian from the original durable copy without downloading it twice',async()=>{
+  const f=await fixture();
+  try{
+    const bytes=new Uint8Array(2048).fill(23),id=await f.groups[0].send(f.group,'New custodian',undefined,{name:'custody.bin',mime:'application/octet-stream',bytes});
+    await vi.waitFor(()=>expect(f.rooms[1][0].entries.some(e=>e.id===id)).toBe(true));
+    const hash=f.rooms[0][0].entries.find(e=>e.id===id)!.hash;await f.groups[1].obtainFile(f.group,hash);
+    f.disconnect();await new Promise(resolve=>setTimeout(resolve,2100));
+    f.states[0]={...f.states[0],node:f.source,enabled:true};const author=f.worker(0);await f.poll(author);author.stop();f.offline();
+    await f.sourceFor(2);const first=f.worker(2);await f.poll(first);await f.poll(first);first.stop();
+    expect(await f.groups[2].readFile(f.group,hash)).toEqual(bytes);expect(f.states[2].acks[0].sender).toBe(f.accounts[0].address);
+    const downloads=f.calls.filter(c=>c.actor===2&&c.path==='/group-inbox/parts').length;
+    await f.service.courier.groups.removeMember(f.accounts[0].address);
+    f.states[1]={...f.states[1],node:f.source,enabled:true};await f.poll(f.worker(1));
+    expect(f.service.courier.groups.records.values().next().value.owner).toBe(f.accounts[1].address);
+    await f.sourceFor(2,1);const replacement=f.worker(2);await f.poll(replacement);
+    expect(f.calls.filter(c=>c.actor===2&&c.path==='/group-inbox/parts')).toHaveLength(downloads);
+    expect(f.service.courier.attachments.stats().files).toBe(0);
+    expect(f.service.courier.groups.records.values().next().value.status).toBe('acknowledged');
   }finally{await f.close();}
 },60000);
