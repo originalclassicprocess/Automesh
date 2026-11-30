@@ -41,6 +41,7 @@ type SharedPort={
     load(ref:GroupNodeReference):Promise<Uint8Array|null>;activity?(ref:GroupNodeReference,active:boolean):void};
 };
 export class SharedGroupOutbox {
+  private uploadOffset=0;
   constructor(private port:SharedPort){}
   private current(){if(!this.port.active())throw Error('courier_stopped');}
   private async set(next:SharedQueueState){this.current();if(JSON.stringify(next)===JSON.stringify(this.port.state()))return;this.port.update(next);await this.port.persist();this.current();}
@@ -123,9 +124,12 @@ export class SharedGroupOutbox {
       if(!this.port.groups.eligible(ref))continue;
       await this.set({...this.port.state(),pending:[...this.port.state().pending,{batch,ref,...post.manifest?{manifest:post.manifest}:{}}]});added++;
     }
+    const fileCandidates=this.port.state().pending.filter(p=>p.batch.courier===node.address&&!p.stored&&p.manifest&&
+      (p.started||this.port.enabled()&&this.port.groups.eligible(p.ref)));
+    const fileId=fileCandidates.length?fileCandidates[this.uploadOffset++%fileCandidates.length].batch.id:undefined;
     let files=0,texts=0;
     for(const p of [...this.port.state().pending]){
-      if(p.batch.courier!==node.address||p.stored||p.manifest&&files>=1||!p.manifest&&texts>=4)continue;
+      if(p.batch.courier!==node.address||p.stored||p.manifest&&(files>=1||p.batch.id!==fileId)||!p.manifest&&texts>=4)continue;
       if(p.manifest)files++;else texts++;
       this.port.groups.activity?.(p.ref,true);
       try{
@@ -143,6 +147,8 @@ export class SharedGroupOutbox {
         const m=p.manifest!,bytes=await this.port.groups.load(p.ref);this.current();
         if(!bytes)throw Error('attachment_source_missing');
         try{
+          if(bytes.length!==m.offer.size||await attachmentHash(bytes)!==m.offer.sha256)throw Error('attachment_source_changed');
+          this.current();
           let budget=8;
           for(let index=0;index<m.attachment.chunks&&budget>0;index++){
             if(received.has(index))continue;

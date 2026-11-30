@@ -122,7 +122,14 @@ it('uploads text and two group files once to a real node, delivers to guests whi
     }
     await new Promise(resolve=>setTimeout(resolve,2100));
     f.states[0]={...f.states[0],enabled:true,node:f.source};
-    const sender=f.worker(0);await f.poll(sender);await f.poll(sender);
+    const sender=f.worker(0),[firstHash,firstBytes]=[...payloads][0];
+    f.files[0].set(firstHash,new Uint8Array(firstBytes.length).fill(127));
+    await f.poll(sender);
+    expect(f.calls.filter(c=>c.actor===0&&c.path==='/outbox/file/part')).toHaveLength(0);
+    await f.poll(sender); // a bad first source must not block the next file
+    expect(f.calls.filter(c=>c.actor===0&&c.path==='/outbox/file/part').length).toBeGreaterThan(0);
+    expect([...f.service.courier.groups.records.values()].find((r:any)=>r.seal.body.hash===firstHash)?.status).toBe('uploading');
+    f.files[0].set(firstHash,firstBytes.slice());await f.poll(sender);
     const before=await f.api(0,'/outbox/status',{});
     expect(before.quota).toMatchObject({profileMessages:3,profileFiles:2,groupObjects:3,groupOwn:3,groupRelayed:0});
     await expect(sender.configure({...f.source,address:f.accounts[2].address},true)).rejects.toThrow('courier_change_pending');

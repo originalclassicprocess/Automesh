@@ -22,6 +22,8 @@ expiry, network scope and sender sequence with the author's identity signature.
 Each recipient authenticates separately. Group guest delivery grants neither
 node membership nor private inbox access. Files are decrypted, hash-checked and
 saved before acknowledgement. Temporary parts resume after client/node restart.
+Upload work rotates between files in bounded batches. A changed local source is
+rejected before encryption and does not prevent the next valid file uploading.
 Existing MLS epoch/key retention is unchanged: the queue is temporary delivery,
 not an unlimited history archive. Older queued envelopes are not retroactively
 combined. Older node versions retain their existing delivery format.
