@@ -6548,6 +6548,9 @@ function forgetOpenAccount(mode: 'lock' | 'logout'): void {
 
 async function endSession(mode: 'lock' | 'logout', deleteHistory: boolean): Promise<void> {
   if (endingSession || switchingTrust || memoryBusy || panicBusy || authBusy || profileSwitchBusy || screen !== 'account') return;
+  try { await tick(); await groupController?.settled(); }
+  catch { status = deliveryIssueText('local_storage'); return; }
+  if (endingSession || switchingTrust || memoryBusy || panicBusy || authBusy || profileSwitchBusy || screen !== 'account') return;
   endingSession = true; ++chatStartVersion;
   const generation = authGeneration, accountId = address, epoch = storageEpoch();
   const guard = () => { requireStorageEpoch(epoch); if (generation !== authGeneration || address !== accountId) throw Error('session_changed'); };
@@ -7488,6 +7491,7 @@ async function changePassword(): Promise<void> {
             scroll={manageGroupScroll} jump={groupJump}
             accept={() => groupController?.accept(groupId) ?? Promise.reject(new Error('group_inactive'))}
             send={(text, replyTo, file, mentions) => sendGroupPost(groupId, text, replyTo, file, undefined, mentions)}
+            saveDraft={value => groupController?.saveDraft(groupId, value) ?? Promise.reject(new Error('group_inactive'))}
             update={request => updateGroupMessage(groupId, request)}
             canMention={peer => sessionChats.byPeer[peer]?.contact !== 'blocked'}
             sendSticker={(asset, pack, replyTo) => sendGroupSticker(groupId, asset, pack, replyTo)}

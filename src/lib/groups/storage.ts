@@ -2,10 +2,18 @@ import { isValidAccountId } from '$lib/addressing/bech32m.js';
 import { normalizeFileOffer, type FileOffer } from '$lib/chat/file-transfer';
 import { parseGroupMentions, type GroupMention } from './mentions';
 import { parseGroupAction, retainGroupActions, type GroupAction } from './actions';
-import { digest, encodedMls, GROUP_ACTION_HISTORY, GROUP_HISTORY, GROUP_TEXT_BYTES, groupEpoch, groupMembers, groupTitle, GROUP_CHANGE_HISTORY, MAX_GROUPS, MAX_GROUP_MEMBERS, parseGroupFrame, parseGroupProfile, uuid,
+import { digest, encodedMls, GROUP_TEXT_BYTES, groupEpoch, groupMembers, groupTitle, GROUP_CHANGE_HISTORY, MAX_GROUPS, MAX_GROUP_MEMBERS, parseGroupFrame, parseGroupProfile, uuid,
   validGroupProof, validGroupReceipt, type GroupCommit, type GroupFrame, type GroupLeave, type GroupOffer, type GroupPlan, type GroupProfile, type GroupProof, type GroupReceipt } from './protocol';
 
 export type GroupKeyDraft = { packet: string; init: string; leaf: string; signature: string };
+export type GroupComposerDraft = { text: string; replyTo?: string; mentions?: GroupMention[] };
+export function groupComposerDraft(value: unknown): GroupComposerDraft | undefined {
+  if (!value || typeof value !== 'object') return;
+  const { text, replyTo, mentions } = value as GroupComposerDraft;
+  if (typeof text !== 'string' || text.length > GROUP_TEXT_BYTES * 4) return;
+  const parsed = parseGroupMentions(text, mentions);
+  return text || uuid(replyTo) ? { text, ...(uuid(replyTo) ? { replyTo } : {}), ...(parsed?.length ? { mentions:parsed } : {}) } : undefined;
+}
 export type GroupPost = { id: string; from: string; text: string; sentAt?: number; replyTo?: string; after?: string[]; forwarded?: true; file?: FileOffer; mentions?: GroupMention[]; action?: GroupAction };
 export type GroupNodeStatus = 'stored' | 'delivered' | 'finished';
 export type GroupRoute = { peer: string; node?: string };
@@ -16,6 +24,7 @@ export type GroupRoom = {
   id: string; title: string; owner: string; members: string[];
   draft?: GroupKeyDraft; keys: Record<string, string>; welcome?: string; mls?: string; entries: GroupEntry[]; actions?: GroupEntry[];
   activityAt?: number;
+  composerDraft?: GroupComposerDraft;
   epoch?: number;
   departed?: string;
   leaving?: GroupLeave;
@@ -45,20 +54,56 @@ export function groupPredecessors(value: unknown, self: string) {
 }
 
 export function groupChronology(entries: readonly GroupEntry[]): GroupEntry[] {
-  const pending = [...entries].sort((a, b) =>
+  const ordered = [...entries].sort((a, b) =>
     (a.sentAt ?? 0) - (b.sentAt ?? 0) || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
-  const ids = new Set(entries.map(entry => entry.id));
-  const placed = new Set<string>();
+  const indices = new Map(ordered.map((entry, index) => [entry.id, index]));
+  const remaining = new Uint32Array(ordered.length), placed = new Set<number>();
+  const dependents = new Map<number, number[]>(), ready: number[] = [];
+  const push = (index: number) => {
+    let at = ready.length;
+    ready.push(index);
+    while (at > 0) {
+      const parent = (at - 1) >> 1;
+      if (ready[parent] <= index) break;
+      ready[at] = ready[parent]; at = parent;
+    }
+    ready[at] = index;
+  };
+  const pop = () => {
+    const first = ready[0], last = ready.pop()!;
+    if (ready.length) {
+      let at = 0;
+      while (at * 2 + 1 < ready.length) {
+        let child = at * 2 + 1;
+        if (child + 1 < ready.length && ready[child + 1] < ready[child]) child++;
+        if (ready[child] >= last) break;
+        ready[at] = ready[child]; at = child;
+      }
+      ready[at] = last;
+    }
+    return first;
+  };
+  ordered.forEach((entry, index) => {
+    const deps = new Set([...entry.after ?? [], entry.replyTo].flatMap(id => {
+      const dependency = id ? indices.get(id) : undefined;
+      return dependency !== undefined && dependency !== index ? [dependency] : [];
+    }));
+    remaining[index] = deps.size;
+    for (const dependency of deps) {
+      const waiting = dependents.get(dependency) ?? [];
+      waiting.push(index); dependents.set(dependency, waiting);
+    }
+    if (!deps.size) push(index);
+  });
   const timeline: GroupEntry[] = [];
-  const dependencies = new Map(pending.map(entry => [entry, [...entry.after ?? [], entry.replyTo]
-    .filter((id): id is string => !!id && ids.has(id) && id !== entry.id)]));
-  while (pending.length) {
-    // The author can prove what they had already seen. Between independent
-    // messages, sender time and ID give all clients the same order.
-    const ready = pending.findIndex(entry => dependencies.get(entry)!.every(id => placed.has(id)));
-    const [next] = pending.splice(Math.max(0, ready), 1);
-    timeline.push(next);
-    placed.add(next.id);
+  let fallback = 0;
+  while (timeline.length < ordered.length) {
+    while (placed.has(fallback)) fallback++;
+    // Keep the same deterministic fallback for malformed cyclic dependencies.
+    const index = ready.length ? pop() : fallback;
+    if (placed.has(index)) continue;
+    placed.add(index); timeline.push(ordered[index]);
+    for (const dependent of dependents.get(index) ?? []) if (--remaining[dependent] === 0) push(dependent);
   }
   return timeline;
 }
@@ -104,8 +149,8 @@ export function restoreGroups(value: unknown): GroupRooms {
     const keys = Object.fromEntries(members.filter(member => member !== raw.owner && encodedMls(raw.keys?.[member]))
       .map(member => [member, raw.keys[member]]));
     const draft = raw.draft;
-    const restoreRecords = (records: unknown, limit: number, controls = false): GroupEntry[] =>
-      (Array.isArray(records) ? records.slice(-limit) as GroupEntry[] : []).filter(entry => validPost(entry) && !!entry.action === controls &&
+    const restoreRecords = (records: unknown, controls = false): GroupEntry[] =>
+      (Array.isArray(records) ? records as GroupEntry[] : []).filter(entry => validPost(entry) && !!entry.action === controls &&
       (groupMembers(entry.audience) ? entry.audience : members).includes(entry.from) &&
       digest(entry.hash) && encodedMls(entry.packet, 6000)).map(entry => {
       const audience = groupMembers(entry.audience) ? entry.audience : members;
@@ -145,7 +190,7 @@ export function restoreGroups(value: unknown): GroupRooms {
         }) : [],
       };
     });
-    const entries = restoreRecords(raw.entries, GROUP_HISTORY);
+    const entries = restoreRecords(raw.entries);
     const plan = storedFrame(raw.plan, 'group-plan', raw.id);
     const epoch = groupEpoch(raw.epoch) ? raw.epoch : undefined;
     const memberEpochs = Object.fromEntries(members.flatMap(peer => {
@@ -163,6 +208,7 @@ export function restoreGroups(value: unknown): GroupRooms {
     }) : undefined;
     const room: GroupRoom = { id:raw.id, title:raw.title, owner:raw.owner, members, keys, entries,
       epoch, memberEpochs, ...(Object.keys(profiles).length ? { profiles } : {}),
+      ...(groupComposerDraft(raw.composerDraft) ? { composerDraft:groupComposerDraft(raw.composerDraft) } : {}),
       departed:typeof raw.departed === 'string' && isValidAccountId(raw.departed) ? raw.departed : undefined,
       leaving:storedFrame(raw.leaving, 'group-leave', raw.id),
       leaves:Array.isArray(raw.leaves) ? raw.leaves.slice(0, members.length).flatMap((value: unknown) => {
@@ -178,7 +224,7 @@ export function restoreGroups(value: unknown): GroupRooms {
       ...(draft && encodedMls(draft.packet) && [draft.init, draft.leaf, draft.signature].every(key => encodedMls(key, 256))
         ? { draft:{ packet:draft.packet, init:draft.init, leaf:draft.leaf, signature:draft.signature } } : {}),
     };
-    if (Array.isArray(raw.actions)) room.actions = retainGroupActions(room, restoreRecords(raw.actions, GROUP_ACTION_HISTORY, true));
+    if (Array.isArray(raw.actions)) room.actions = retainGroupActions(room, restoreRecords(raw.actions, true));
     rooms.push(room);
   }
   return rooms;

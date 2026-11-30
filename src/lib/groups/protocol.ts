@@ -2,8 +2,10 @@ import { isValidAccountId } from '$lib/addressing/bech32m.js';
 import { FILE_CHUNK_BYTES } from '$lib/chat/file-transfer';
 
 export const MAX_GROUP_MEMBERS = 10;
-export const GROUP_HISTORY = 128;
-export const GROUP_ACTION_HISTORY = GROUP_HISTORY * (MAX_GROUP_MEMBERS + 1) + MAX_GROUP_MEMBERS + 32;
+// Wire inventory page size, not a limit on durable conversation history.
+export const GROUP_SYNC_PAGE = 128;
+export const GROUP_KEY_GENERATIONS = 128;
+export const GROUP_ACTION_PAGE = GROUP_SYNC_PAGE * (MAX_GROUP_MEMBERS + 1) + MAX_GROUP_MEMBERS + 32;
 export const GROUP_KEY_HISTORY = 4;
 export const GROUP_CHANGE_HISTORY = 24;
 export const GROUP_TEXT_BYTES = 2048;
@@ -76,7 +78,8 @@ export type GroupFrame =
   | { type: 'ack'; group: string; hash: string }
   | { type: 'file-ack'; group: string; hashes: string[] }
   | { type: 'receipts'; group: string; receipts: GroupReceipt[] }
-  | { type: 'sync'; group: string; known: string[]; seen?: number[]; hasWelcome?: boolean; epoch?: number; requestEpoch?: boolean; profiles?: GroupProfile[]; actionKnown?: string };
+  | { type: 'sync'; group: string; known: string[]; seen?: number[]; hasWelcome?: boolean; epoch?: number; requestEpoch?: boolean; profiles?: GroupProfile[]; actionKnown?: string;
+      paged?: true; inventory?: { id:string; part:number; last:boolean } };
 
 // The adapter supplies authenticated Mesh IDs. It owns discovery, framing,
 // reconnection and any fragmentation required by its transport.
@@ -117,7 +120,7 @@ export function parseGroupFrame(value: unknown): GroupFrame | null {
         frame.receipts.every(validGroupReceipt) ? { type:'receipts', group,
           receipts:frame.receipts.map(({ hash, by, state, publicKey, signature }) => ({ hash, by, state, publicKey, signature })) } : null;
     case 'sync': {
-      if (!Array.isArray(frame.known) || frame.known.length > GROUP_HISTORY || !frame.known.every(digest)) return null;
+      if (!Array.isArray(frame.known) || frame.known.length > GROUP_SYNC_PAGE || !frame.known.every(digest)) return null;
       const seen = frame.seen;
       if (seen === undefined) return { type:'sync', group, known:frame.known };
       if (!Array.isArray(seen) || seen.length !== frame.known.length ||
@@ -126,15 +129,20 @@ export function parseGroupFrame(value: unknown): GroupFrame | null {
       const profiles = Array.isArray(frame.profiles) && frame.profiles.length <= MAX_GROUP_MEMBERS
         ? frame.profiles.flatMap(value => { const profile = parseGroupProfile(value); return profile ? [profile] : []; })
         : undefined;
-      const actionKnown = typeof frame.actionKnown === 'string' && frame.actionKnown.length <= GROUP_ACTION_HISTORY * 16 &&
+      const actionKnown = typeof frame.actionKnown === 'string' && frame.actionKnown.length <= GROUP_ACTION_PAGE * 16 &&
         frame.actionKnown.length % 16 === 0 && /^[A-Za-z0-9+/]*$/.test(frame.actionKnown) ? frame.actionKnown : undefined;
+      const inventory = frame.inventory as { id:string; part:number; last:boolean } | undefined;
+      if (inventory !== undefined && (frame.paged !== true || !inventory || !uuid(inventory.id) ||
+          !Number.isInteger(inventory.part) || inventory.part < 0 || inventory.part > 65535 ||
+          typeof inventory.last !== 'boolean' || actionKnown === undefined)) return null;
       return { type:'sync', group, known:frame.known, seen, hasWelcome:frame.hasWelcome, epoch:groupEpoch(frame.epoch) ? frame.epoch : undefined,
-        requestEpoch:frame.requestEpoch === true, ...(profiles?.length ? { profiles } : {}), ...(actionKnown !== undefined ? { actionKnown } : {}) };
+        requestEpoch:frame.requestEpoch === true, ...(profiles?.length ? { profiles } : {}), ...(actionKnown !== undefined ? { actionKnown } : {}),
+        ...(frame.paged === true ? { paged:true as const } : {}), ...(inventory ? { inventory:{ id:inventory.id, part:inventory.part, last:inventory.last } } : {}) };
     }
     case 'ack':
       return digest(frame.hash) ? { type:'ack', group, hash:frame.hash } : null;
     case 'file-ack':
-      return Array.isArray(frame.hashes) && frame.hashes.length > 0 && frame.hashes.length <= GROUP_HISTORY &&
+      return Array.isArray(frame.hashes) && frame.hashes.length > 0 && frame.hashes.length <= GROUP_SYNC_PAGE &&
         frame.hashes.every(digest) ? { type:'file-ack', group, hashes:frame.hashes } : null;
     default: return null;
   }

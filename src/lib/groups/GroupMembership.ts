@@ -47,7 +47,7 @@ export class GroupMembership {
   async leave(room: GroupRoom, successor?: string, forget = false) {
     const { self, identity } = this.port;
     if (room.departed || room.leaving || !room.members.includes(self)) throw new Error('group_change_unavailable');
-    if (forget) room = { ...room, entries:[], actions:undefined };
+    if (forget) room = { ...room, entries:[], actions:undefined, composerDraft:undefined };
     if (!room.mls) {
       if (room.owner === self && !forget) throw new Error('group_change_unavailable');
       await this.port.save({ ...room, departed:self, draft:undefined, plan:undefined, keys:{}, offer:undefined }, forget);

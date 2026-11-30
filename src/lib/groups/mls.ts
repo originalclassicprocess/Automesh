@@ -12,7 +12,7 @@ import { accountIdFromPublicKey } from '$lib/addressing/account-id.js';
 import type { IdentityProvider } from '$lib/identity/identity';
 import { buildP256PKCS8 } from '$lib/identity/pkcs8';
 import { bytesToHex } from '$lib/message/encoding';
-import { GROUP_HISTORY, GROUP_KEY_HISTORY, encodedMls, groupMembers, parseGroupProfile, uuid, type GroupCommit, type GroupLeave, type GroupOffer, type GroupPlan, type GroupProfile, type GroupProof, type GroupReady, type GroupReceipt } from './protocol';
+import { GROUP_KEY_GENERATIONS, GROUP_KEY_HISTORY, encodedMls, groupMembers, parseGroupProfile, uuid, type GroupCommit, type GroupLeave, type GroupOffer, type GroupPlan, type GroupProfile, type GroupProof, type GroupReady, type GroupReceipt } from './protocol';
 import { epochOf, groupFileOffer, groupPredecessors, groupTimestamp, validPost, type GroupEntry, type GroupKeyDraft, type GroupPost, type GroupRoom } from './storage';
 import { parseGroupMentions } from './mentions';
 import { parseGroupAction } from './actions';
@@ -160,7 +160,7 @@ function config(room: GroupRoom): ClientConfig {
     keyPackageEqualityConfig: defaultKeyPackageEqualityConfig,
     paddingConfig: defaultPaddingConfig,
     lifetimeConfig: defaultLifetimeConfig,
-    keyRetentionConfig: { retainKeysForGenerations: GROUP_HISTORY, retainKeysForEpochs: GROUP_KEY_HISTORY, maximumForwardRatchetSteps: 512 },
+    keyRetentionConfig: { retainKeysForGenerations: GROUP_KEY_GENERATIONS, retainKeysForEpochs: GROUP_KEY_HISTORY, maximumForwardRatchetSteps: 512 },
     authService: { async validateCredential(credential, signing) {
       try {
         const claim = credentialProof(credential);

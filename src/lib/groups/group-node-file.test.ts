@@ -13,9 +13,10 @@ import { groupEdits, groupPins, groupReactions } from './actions';
 import { groupDelivery } from './presentation';
 import { restoreGroups, type GroupRooms } from './storage';
 
-it.each([{ count:1, automatic:false, ownNodeOffline:false }, { count:4, automatic:true, ownNodeOffline:false },
-  { count:2, automatic:false, ownNodeOffline:true }])(
-'downloads $count verified group attachments from the offline sender’s node (automatic: $automatic, own node offline: $ownNodeOffline)', async ({ count, automatic, ownNodeOffline }) => {
+it.each([{ count:1, automatic:false, ownNodeOffline:false, interrupted:false }, { count:4, automatic:true, ownNodeOffline:false, interrupted:false },
+  { count:2, automatic:false, ownNodeOffline:true, interrupted:false }, { count:4, automatic:true, ownNodeOffline:true, interrupted:true },
+  { count:2, automatic:true, ownNodeOffline:false, interrupted:false, brokenOutbox:true }])(
+'downloads $count verified group attachments from the offline sender’s node (automatic: $automatic, own node offline: $ownNodeOffline, interrupted: $interrupted, broken outbox: $brokenOutbox)', async ({ count, automatic, ownNodeOffline, interrupted, brokenOutbox }) => {
   async function account() {
     const identity = new WebCryptoIdentity();
     await identity.create();
@@ -30,7 +31,7 @@ it.each([{ count:1, automatic:false, ownNodeOffline:false }, { count:4, automati
   const groups: GroupController[] = accounts.map(({ address, identity }, index) => new GroupController({
     self:address, identity, active:() => index !== 0 || authorOnline, allowed:() => true,
     nickname:() => index === 0 ? senderNickname : 'Recipient',
-    contact:peer => peer === accounts[1 - index].address, rooms:() => rooms[index], nodeEnabled:() => index === 0,
+    contact:peer => peer === accounts[1 - index].address, rooms:() => rooms[index], nodeEnabled:() => index === 0 || !!brokenOutbox,
     save:async (value, file) => {
       rooms[index] = structuredClone(value);
       if (file) files[index].set(file.hash, file.bytes.slice());
@@ -87,16 +88,19 @@ it.each([{ count:1, automatic:false, ownNodeOffline:false }, { count:4, automati
       to:recipient.address, courier:node.address, nodeId:server.nodeId, issuedAt:now, expiresAt }, sender.identity);
     const senderBundle = await signCourier('prekeys', { protocol:COURIER_PROTOCOL, from:sender.address,
       to:recipient.address, expiresAt, keys:[{ id:senderKey.id, publicKey:senderKey.publicKey }],
-      senderQueue:{ ...server, grant } }, sender.identity);
+      senderQueue:{ ...server, grant }, ...(brokenOutbox ? { groupPosts:true as const } : {}) }, sender.identity);
     const states: CourierState[] = [
       { ...emptyCourierState(), node:server, enabled:true, bundles:{[recipient.address]:receiverBundle} },
       { ...emptyCourierState(), keys, bundles:{[sender.address]:senderBundle},
+        ...(brokenOutbox ? { enabled:true, node:{ url:'https://outgoing.example', nodeId:'c'.repeat(32), address:recipient.address } } : {}),
         ...(ownNodeOffline ? { node:{ url:'https://unavailable.example', nodeId:'b'.repeat(32), address:recipient.address } } : {}) },
     ];
     const deliveries = new Map<string, CourierDelivery>();
     const cipherParts = new Map<string, { index:number; cipher:string }[]>();
     const acknowledgements = new Map<string, string>();
     const partial = new Map<string, Map<number, Uint8Array>>();
+    let interruptedFile = '', didInterrupt = false;
+    const requests: { id:string; index:number }[] = [];
     const unexpectedPrivateOffer = vi.fn();
 
     function courier(index: number) {
@@ -131,7 +135,7 @@ it.each([{ count:1, automatic:false, ownNodeOffline:false }, { count:4, automati
         request:async (_url, _node, _identity, _address, path, value: any) => {
           if (path === '/outbox/status') {
             if (index === 1 && ownNodeOffline) throw new TypeError('Network is unavailable');
-            return { address:node.address, fileQueue:{ protocol:ATTACHMENT_PROTOCOL, maxFileBytes:FILE_POLICY_BYTES } };
+            return { address:index === 1 && brokenOutbox ? recipient.address : node.address, fileQueue:{ protocol:ATTACHMENT_PROTOCOL, maxFileBytes:FILE_POLICY_BYTES } };
           }
           if (path === '/outbox/receipts') return { receipts:[] };
           if (path === '/outbox/file/start') {
@@ -143,6 +147,7 @@ it.each([{ count:1, automatic:false, ownNodeOffline:false }, { count:4, automati
             return { stored:value.index };
           }
           if (path === '/outbox/put') {
+            if (index === 1 && brokenOutbox) throw new TypeError('Outgoing upload failed');
             const job: CourierJob = value.job;
             const hop = await signCourier('hop', { protocol:COURIER_PROTOCOL, courier:node.address,
               id:job.body.id, digest:await cipherDigest(job.body.packet) }, node.identity);
@@ -155,6 +160,14 @@ it.each([{ count:1, automatic:false, ownNodeOffline:false }, { count:4, automati
             expect(authorOnline).toBe(false);
             await verifyCourier(value.request, 'attachment-request', recipient.address);
             const { id, index:part } = value.request.body;
+            requests.push({id,index:part});
+            if (interrupted) {
+              interruptedFile ||= id;
+              if (id === interruptedFile && part === 1 && !didInterrupt) {
+                didInterrupt = true; throw new TypeError('Interrupted chunk response');
+              }
+              return { id, parts:cipherParts.get(id)!.slice(part, part + 1) };
+            }
             return { id, parts:cipherParts.get(id)!.slice(part, part + 4) };
           }
           if (path === '/receive/ack') {
@@ -188,20 +201,25 @@ it.each([{ count:1, automatic:false, ownNodeOffline:false }, { count:4, automati
     expect(restoreCourierState(states[0]).groupJobs).toEqual(states[0].groupJobs);
     authorOnline = false;
     workers[0].stop();
+    if (brokenOutbox) {
+      await groups[1].send(group,'An outgoing post whose node upload fails');
+      now += 3000;
+    }
 
     const firstReceiver = courier(1);
     const receive = async (worker: CourierController) => {
       if (ownNodeOffline) await expect(worker.poll()).rejects.toThrow('Network is unavailable');
+      else if (brokenOutbox) await expect(worker.poll()).rejects.toThrow('Outgoing upload failed');
       else await worker.poll();
       await worker.settled();
     };
     await receive(firstReceiver);
     if (additional) {
       now += 5000;
-      await firstReceiver.poll();
+      await receive(firstReceiver);
     }
     await firstReceiver.settled();
-    expect(rooms[1][0].entries.map(entry => entry.id).sort()).toEqual(messages.sort());
+    expect(rooms[1][0].entries.filter(entry => entry.from === sender.address).map(entry => entry.id).sort()).toEqual(messages.sort());
     expect(rooms[1][0].profiles?.[sender.address]?.nickname).toBe(senderNickname);
     expect(acknowledgements.size).toBe(count + additional);
     expect(files[1].size).toBe(0);
@@ -222,7 +240,18 @@ it.each([{ count:1, automatic:false, ownNodeOffline:false }, { count:4, automati
       expect(restored.entries.find(entry => entry.id === actionOriginal)?.text).toBe('Text before offline edit');
     }
     autoReceive = automatic;
-    const receiver = courier(1);
+    let receiver = courier(1);
+    if (interrupted) {
+      await receive(receiver);
+      expect(didInterrupt).toBe(true);
+      expect(states[1].incomingFiles.find(file => file.manifest.attachment.id === interruptedFile)?.nextIndex).toBe(1);
+      expect(partial.size).toBeGreaterThan(0);
+      expect(files[1].size).toBeGreaterThan(0); // One interrupted transfer cannot block the next file.
+      receiver.stop();
+      states[1] = restoreCourierState(JSON.parse(JSON.stringify(states[1])));
+      rooms[1] = restoreGroups(JSON.parse(JSON.stringify(rooms[1])));
+      receiver = courier(1);
+    }
     for (let poll = 0; poll < Math.ceil(count / 2); poll++) await receive(receiver);
     for (const [hash, bytes] of payloads) {
       expect(await groups[1].readFile(group, hash)).toEqual(bytes);
@@ -232,6 +261,7 @@ it.each([{ count:1, automatic:false, ownNodeOffline:false }, { count:4, automati
     expect(acknowledgements.size).toBe(count * 2 + additional);
     expect(states[1].incomingFiles).toHaveLength(0);
     expect(unexpectedPrivateOffer).not.toHaveBeenCalled();
+    if (interrupted) expect(requests.filter(request => request.id === interruptedFile && request.index === 0)).toHaveLength(1);
   } finally {
     for (const worker of workers) worker.stop();
     await Promise.all(workers.map(worker => worker.settled()));
