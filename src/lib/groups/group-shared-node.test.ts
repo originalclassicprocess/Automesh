@@ -125,6 +125,8 @@ it('uploads text and two group files once to a real node, delivers to guests whi
     const sender=f.worker(0);await f.poll(sender);await f.poll(sender);
     const before=await f.api(0,'/outbox/status',{});
     expect(before.quota).toMatchObject({profileMessages:3,profileFiles:2,groupObjects:3,groupOwn:3,groupRelayed:0});
+    await expect(sender.configure({...f.source,address:f.accounts[2].address},true)).rejects.toThrow('courier_change_pending');
+    expect(f.states[0].node).toEqual(f.source);
     expect(f.calls.filter(c=>c.actor===0&&c.path==='/outbox/group/start')).toHaveLength(3);
     expect(f.service.courier.box.records.size).toBe(0);
     const records=[...f.service.courier.groups.records.values()] as any[];

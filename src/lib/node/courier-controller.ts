@@ -192,7 +192,7 @@ export class CourierController {
   }
   configure(node: NonNullable<CourierState['node']>, enabled: boolean) { return this.serial(async () => {
     const s = this.port.state();
-    if (s.pending.length && s.node?.address !== node.address) throw new Error('courier_change_pending');
+    if ((s.pending.length||s.sharedQueue?.pending.length) && s.node?.address !== node.address) throw new Error('courier_change_pending');
     // Temporarily use the proposed endpoint; revert on failure, never lose reserved jobs.
     this.update({ ...s, node });
     try { const status = await this.request('/outbox/status', {});

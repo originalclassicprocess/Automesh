@@ -1,6 +1,6 @@
 {
   "repository": "originalclassicprocess/automesh-nodes",
-  "commit": "58c126f5e243fb52f855550d421a4d6275d48b2a",
+  "commit": "c170e5ca5065b0b1b04cafccdc661dec4406bd8e",
   "version": "0.4.22",
   "files": [
     {
@@ -282,6 +282,10 @@
     {
       "path": "docs/RELEASE_0_4_21.md",
       "sha256": "3cc14c6f878151a1a6cd02e2782caec8edeeddc504ba61c2fc2850ffaa509b9b"
+    },
+    {
+      "path": "docs/RELEASE_0_4_22.md",
+      "sha256": "4f8e2fab215341b3969a162ea6a61f7916dfb533df1bc7e3d93d5d4fb134764b"
     },
     {
       "path": "docs/SERVER_NODE.md",
