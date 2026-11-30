@@ -1,0 +1,143 @@
+import type { IdentityProvider } from '$lib/identity/identity';
+import type { GroupNodeReference } from '$lib/groups/GroupController';
+import type { GroupEntry, GroupNodeStatus } from '$lib/groups/storage';
+import { deliveryFailure } from './delivery-diagnostics';
+import { parseGroupSeal, type GroupNodeSeal, type GroupSharedPost } from '$lib/groups/node-object';
+import { base64, unbase64, cipherDigest } from './offline-crypto';
+import { encryptAttachmentPart, validateSharedManifest, type AttachmentManifest } from './attachment-crypto';
+import { signCourier, verifyCourier, type CourierJob } from './courier-crypto';
+import { GROUP_QUEUE_PROTOCOL, groupQueueId, groupQueueBody, groupQueueRecipients, validateGroupBatch } from './group-queue-protocol';
+import { COURIER_TTL, courierId } from './courier-protocol';
+import { isValidAccountId } from '$lib/addressing/bech32m';
+export type GroupBatch={protocol:string;courier:string;from:string;id:string;expiresAt:number;packet:string;lanOnly:boolean;seal:GroupNodeSeal;publicKey:string;signatures:Record<string,string>};
+export type SharedPending={batch:GroupBatch;ref:GroupNodeReference;manifest?:AttachmentManifest;started?:true;stored?:true;custodian?:string};
+export type SharedKnown={courier:string;expiresAt:number;ref:GroupNodeReference;status:'stored'|'finished';custodian:string};
+export type SharedQueueState={pending:SharedPending[];known:Record<string,SharedKnown>};
+export const emptySharedQueue=():SharedQueueState=>({pending:[],known:{}});
+export function restoreSharedQueue(value:unknown):SharedQueueState {
+  if(value===undefined)return emptySharedQueue();
+  if(!value||typeof value!=='object')throw Error('invalid_group_queue_state');
+  const s=value as SharedQueueState;
+  if(!Array.isArray(s.pending)||s.pending.length>100||!s.known||typeof s.known!=='object'||Array.isArray(s.known)||Object.keys(s.known).length>4096)throw Error('invalid_group_queue_state');
+  const reference=(ref:GroupNodeReference)=>ref?.shared===true&&courierId(ref.group)&&/^[a-f0-9]{64}$/.test(ref.hash)&&(ref.file===undefined||ref.file===true);
+  const ids=new Set();
+  for(const p of s.pending){
+    validateGroupBatch(p.batch,p.batch?.courier,Math.min(Date.now(),p.batch?.expiresAt-1));
+    if(ids.has(p.batch.id)||!reference(p.ref)||p.ref.hash!==p.batch.seal.body.hash||p.ref.group!==p.batch.seal.body.group||
+        !!p.ref.file!==!!p.manifest||!!p.manifest!==!!p.batch.seal.body.attachment||p.started!==undefined&&p.started!==true||p.stored!==undefined&&p.stored!==true||p.custodian!==undefined&&!p.batch.seal.body.members.includes(p.custodian))throw Error('invalid_group_queue_state');
+    if(p.manifest)validateSharedManifest(p.manifest,p.batch.from,groupQueueRecipients(p.batch.seal)[0],p.batch.id,p.batch.seal);
+    ids.add(p.batch.id);
+  }
+  for(const [id,k]of Object.entries(s.known))if(!courierId(id)||!reference(k.ref)||!isValidAccountId(k.courier)||!isValidAccountId(k.custodian)||
+      !Number.isSafeInteger(k.expiresAt)||!['stored','finished'].includes(k.status))throw Error('invalid_group_queue_state');
+  return structuredClone(s);
+}
+type SharedPort={
+  identity:IdentityProvider;address:string;active():boolean;enabled():boolean;node():{address:string}|null;
+  state():SharedQueueState;update(state:SharedQueueState):void;persist():Promise<void>;
+  request(path:string,body:unknown):Promise<any>;pace(ms:number):Promise<void>;wake():void;error(value:string):void;
+  groups:{posts():Iterable<GroupSharedPost>;eligible(ref:GroupNodeReference):boolean;
+    record(ref:GroupNodeReference,statuses:Record<string,GroupNodeStatus>,storage:NonNullable<GroupEntry['nodeStorage']>):Promise<void>;
+    load(ref:GroupNodeReference):Promise<Uint8Array|null>;activity?(ref:GroupNodeReference,active:boolean):void};
+};
+export class SharedGroupOutbox {
+  constructor(private port:SharedPort){}
+  private current(){if(!this.port.active())throw Error('courier_stopped');}
+  private async set(next:SharedQueueState){this.current();if(JSON.stringify(next)===JSON.stringify(this.port.state()))return;this.port.update(next);await this.port.persist();this.current();}
+  private async apply(p:SharedPending,result:any){
+    const b=p.batch,members=groupQueueRecipients(b.seal) as string[];
+    if(result?.protocol!==GROUP_QUEUE_PROTOCOL||result.id!==b.id||!['uploading','stored','acknowledged','expired','canceled'].includes(result.status)||
+        !b.seal.body.members.includes(result.custodian)||!Number.isSafeInteger(result.expiresAt)||result.expiresAt>b.seal.body.expiresAt)throw Error('invalid_group_queue_status');
+    const received:string[]=[];
+    for(const [peer,text]of Object.entries(result.receipts??{})){
+      if(!members.includes(peer)||typeof text!=='string'||text.length>2048)throw Error('invalid_group_queue_status');
+      const receipt=JSON.parse(text);await verifyCourier(receipt,'receipt',peer);this.current();
+      if(receipt.body.from!==peer||receipt.body.to!==result.custodian||receipt.body.id!==b.id||receipt.body.digest!==await cipherDigest(b.packet))throw Error('invalid_group_queue_status');
+      received.push(peer);
+    }
+    if(result.status==='acknowledged'&&received.length!==members.length)throw Error('invalid_group_queue_status');
+    const statuses:Record<string,GroupNodeStatus>={};
+    for(const peer of members){
+      const phase=received.includes(peer)?'delivered':result.status==='stored'?'stored':result.status==='expired'?'expired':result.status==='canceled'?'canceled':undefined;
+      if(!phase)continue;
+      statuses[peer]=phase;
+    }
+    await this.port.groups.record(p.ref,statuses,{courier:b.courier,custodian:result.custodian,expiresAt:result.expiresAt,status:result.status});this.current();
+    if(result.status==='uploading')return;
+    const terminal=result.status!=='stored';
+    await this.set({...this.port.state(),pending:terminal?this.port.state().pending.filter(v=>v.batch.id!==b.id):this.port.state().pending.map(v=>v.batch.id===b.id?{...v,started:true,stored:true,custodian:result.custodian}:v),
+      known:{...this.port.state().known,[b.id]:{courier:b.courier,expiresAt:result.expiresAt,ref:p.ref,status:terminal?'finished':'stored',custodian:result.custodian}}});
+  }
+  async poll(health:any,lanOnly:boolean){
+    if(health.groupQueueProtocol!==GROUP_QUEUE_PROTOCOL||!this.port.node())return;
+    const node=this.port.node()!,now=Date.now();
+    await this.set({...this.port.state(),known:Object.fromEntries(Object.entries(this.port.state().known).filter(([,k])=>k.expiresAt>now)),
+      pending:this.port.state().pending});
+    const pending=this.port.state().pending.filter(p=>p.batch.courier===node.address);
+    const result=pending.length?await this.port.request('/outbox/group/status',{ids:pending.map(p=>p.batch.id)}):undefined;this.current();
+    const statuses=new Map<string,any>();
+    if(result){if(result.protocol!==GROUP_QUEUE_PROTOCOL||!Array.isArray(result.objects)||result.objects.length>100)throw Error('invalid_group_queue_status');
+      for(const object of result.objects)statuses.set(object.id,object);}
+    for(const p of pending){
+      const status=statuses.get(p.batch.id);
+      if(status)await this.apply(p,status);
+      else if(p.batch.expiresAt<=now)await this.apply(p,{protocol:GROUP_QUEUE_PROTOCOL,id:p.batch.id,status:'expired',
+        custodian:p.custodian??this.port.address,expiresAt:p.batch.expiresAt,receipts:{}});
+      else if(p.started)await this.set({...this.port.state(),pending:this.port.state().pending.map(v=>v.batch.id===p.batch.id?{...v,started:undefined,stored:undefined,custodian:undefined}:v)});
+    }
+    let added=0;
+    for(const post of this.port.groups.posts()){
+      if(!this.port.enabled())break;
+      if(this.port.state().pending.length>=100||Object.keys(this.port.state().known).length>=4096||added>=4)break;
+      const id=groupQueueId(post.seal);
+      if(lanOnly&&!post.seal.body.lanOnly)continue;
+      if(this.port.state().known[id]?.courier===node.address||this.port.state().pending.some(p=>p.batch.id===id))continue;
+      if(post.manifest&&post.manifest.offer.size>(health.fileQueue?.maxFileBytes??0))continue;
+      const ref:GroupNodeReference={group:post.group,hash:post.hash,shared:true,...post.manifest?{file:true}:{}};
+      await verifyCourier(post.seal,'group-object',post.seal.body.author);this.current();
+      const batch:GroupBatch={protocol:GROUP_QUEUE_PROTOCOL,courier:node.address,from:this.port.address,id,
+        expiresAt:post.seal.body.expiresAt,packet:base64(unbase64(post.packet.replaceAll('+','-').replaceAll('/','_').replaceAll('=',''))),
+        lanOnly:post.seal.body.lanOnly,seal:post.seal,publicKey:'',signatures:{}};
+      for(const peer of groupQueueRecipients(post.seal)){
+        const proof=await signCourier('job',groupQueueBody(batch,peer),this.port.identity);this.current();
+        batch.publicKey=proof.publicKey;batch.signatures[peer]=proof.signature;
+      }
+      if(!this.port.groups.eligible(ref))continue;
+      await this.set({...this.port.state(),pending:[...this.port.state().pending,{batch,ref,...post.manifest?{manifest:post.manifest}:{}}]});added++;
+    }
+    let files=0,texts=0;
+    for(const p of [...this.port.state().pending]){
+      if(p.batch.courier!==node.address||p.stored||p.manifest&&files>=1||!p.manifest&&texts>=4)continue;
+      if(p.manifest)files++;else texts++;
+      this.port.groups.activity?.(p.ref,true);
+      try{
+        if(!this.port.enabled()&&!p.started)continue;
+        if(!this.port.groups.eligible(p.ref)&&!p.started)continue;
+        const selfReceipt=groupQueueRecipients(p.batch.seal).includes(this.port.address)?JSON.stringify(await signCourier('receipt',{
+          protocol:'automesh-courier-v1',from:this.port.address,to:this.port.address,id:p.batch.id,digest:await cipherDigest(p.batch.packet)},this.port.identity)):undefined;
+        let status=statuses.get(p.batch.id);
+        if(!status){status=await this.port.request('/outbox/group/start',{batch:p.batch,...selfReceipt?{selfReceipt}:{}});this.current();await this.apply(p,status);}
+        if(status.status!=='uploading')continue;
+        if(status.custodian!==this.port.address){this.port.wake();continue;}
+        const received=new Set<number>(status.received);
+        if(!Array.isArray(status.received)||status.received.some((n:unknown)=>!Number.isInteger(n)||Number(n)<0||Number(n)>=p.manifest!.attachment.chunks))throw Error('invalid_attachment_part');
+        await this.set({...this.port.state(),pending:this.port.state().pending.map(v=>v.batch.id===p.batch.id?{...v,started:true}:v)});
+        const m=p.manifest!,bytes=await this.port.groups.load(p.ref);this.current();
+        if(!bytes)throw Error('attachment_source_missing');
+        try{
+          let budget=8;
+          for(let index=0;index<m.attachment.chunks&&budget>0;index++){
+            if(received.has(index))continue;
+            const part=await encryptAttachmentPart(m,index,bytes.subarray(index*m.attachment.chunkBytes,Math.min(bytes.length,(index+1)*m.attachment.chunkBytes)));this.current();
+            try{await this.port.request('/outbox/file/part',{id:m.attachment.id,index,cipher:base64(part)});this.current();}finally{part.fill(0);}
+            received.add(index);budget--;
+            if(received.size<m.attachment.chunks)await this.port.pace(150);
+          }
+        }finally{bytes.fill(0);}
+        if(received.size===m.attachment.chunks){const committed=await this.port.request('/outbox/group/put',{id:p.batch.id,...selfReceipt?{selfReceipt}:{}});this.current();await this.apply(p,committed);}
+        else this.port.wake();
+      }catch(error){this.current();this.port.error(deliveryFailure(error));this.port.wake();}
+      finally{this.port.groups.activity?.(p.ref,false);}
+    }
+  }
+}

@@ -16,6 +16,7 @@ import { GROUP_KEY_GENERATIONS, GROUP_KEY_HISTORY, encodedMls, groupMembers, par
 import { epochOf, groupFileOffer, groupPredecessors, groupTimestamp, validPost, type GroupEntry, type GroupKeyDraft, type GroupPost, type GroupRoom } from './storage';
 import { parseGroupMentions } from './mentions';
 import { parseGroupAction } from './actions';
+import { parseGroupFileKey } from './node-object';
 
 const suiteName = 'MLS_128_DHKEMP256_AES128GCM_SHA256_P256';
 const text = new TextEncoder();
@@ -76,6 +77,8 @@ const postReplyProof = (room: string, post: GroupPost) => encode(['Automesh grou
 const postTimeProof = (room: string, post: GroupPost) => encode(['Automesh group post time v1', room, post.id, post.sentAt]);
 const fileProof = (room: string, epoch: number, post: GroupPost) =>
   encode(['Automesh group file v1', room, epoch, post.id, post.from, groupFileOffer(post.file, post.id)]);
+const fileKeyProof = (room:string,epoch:number,post:GroupPost) =>
+  encode(['Automesh shared group file key v1',room,epoch,post.id,post.from,post.nodeFile]);
 const mentionProof = (room: string, epoch: number, post: GroupPost) =>
   encode(['Automesh group mentions v1', room, epoch, post.id, post.from, post.text, post.mentions]);
 const orderProof = (room: string, epoch: number, post: GroupPost) =>
@@ -315,14 +318,15 @@ export async function encryptGroupPost(room: GroupRoom, post: GroupPost, identit
   const replySignature = post.replyTo ? bytesToBase64(await identity.sign(postReplyProof(room.id, post))) : undefined;
   const epochSignature = bytesToBase64(await identity.sign(postEpochProof(room.id, epochOf(room), post)));
   const fileSignature = post.file ? bytesToBase64(await identity.sign(fileProof(room.id, epochOf(room), post))) : undefined;
+  const fileKeySignature = post.nodeFile ? bytesToBase64(await identity.sign(fileKeyProof(room.id,epochOf(room),post))) : undefined;
   const mentionSignature = post.mentions?.length ? bytesToBase64(await identity.sign(mentionProof(room.id, epochOf(room), post))) : undefined;
   const orderSignature = post.after?.length || post.forwarded ? bytesToBase64(await identity.sign(orderProof(room.id, epochOf(room), post))) : undefined;
   const actionSignature = post.action && bytesToBase64(await identity.sign(actionProof(room.id, epochOf(room), post)));
   const extension = profile && { nickname:profile.nickname, revision:profile.revision, signature:profile.signature };
-  const result = await createApplicationMessage(loadState(room), encode({ ...post, key, signature, timeSignature, replySignature, epochSignature, fileSignature, mentionSignature, orderSignature, actionSignature, profile:extension }), await cryptoSuite());
+  const result = await createApplicationMessage(loadState(room), encode({ ...post, key, signature, timeSignature, replySignature, epochSignature, fileSignature, fileKeySignature, mentionSignature, orderSignature, actionSignature, profile:extension }), await cryptoSuite());
   result.consumed.forEach(zeroOutUint8Array);
   const packet = bytesToBase64(encodeMlsMessage({ wireformat:'mls_private_message', version:'mls10', privateMessage:result.privateMessage }));
-  if (!encodedMls(packet, 6000)) throw new Error('group_text_too_long');
+  if (!encodedMls(packet, 8192)) throw new Error('group_text_too_long');
   return { mls:bytesToBase64(encodeGroupState(result.newState)), entry:{...post, packet, epoch:epochOf(room), audience:room.members, hash:await groupPacketHash(packet)} };
 }
 
@@ -351,10 +355,10 @@ export async function decryptGroupPost(room: GroupRoom, packet: string, hash: st
     const leaf = receiver.ratchetTree[leafToNodeIndex(toLeafIndex(sender.leafIndex))];
     const post = JSON.parse(decoder.decode(content.applicationData)) as Partial<GroupPost & {
       key: string; signature: string; timeSignature: string; replySignature: string; epochSignature: string; fileSignature: string;
-      mentionSignature: string; orderSignature: string; actionSignature: string; profile: Partial<GroupProfile>;
+      mentionSignature: string; orderSignature: string; actionSignature: string; fileKeySignature:string; profile: Partial<GroupProfile>;
     }> | null;
     const { key, signature, timeSignature, replySignature, epochSignature, fileSignature, mentionSignature,
-      orderSignature, actionSignature, profile:profileProof } = post ?? {};
+      orderSignature, actionSignature, fileKeySignature, profile:profileProof } = post ?? {};
     // The authenticated MLS sender must match the author even for a legacy
     // post. A carrier forwards the original packet and never becomes its author.
     if (!validPost(post) || leaf?.nodeType !== 'leaf' || credentialProof(leaf.leaf.credential).peer !== post.from ||
@@ -381,11 +385,14 @@ export async function decryptGroupPost(room: GroupRoom, packet: string, hash: st
     const predecessors = groupPredecessors(post.after, post.id);
     const validContext = ((predecessors?.length ?? 0) > 0 || post.forwarded === true) && signedEpoch &&
       await verify(post.from, key, orderSignature, orderProof(room.id, epoch, { ...post, after:predecessors }));
+    const nodeFile=parseGroupFileKey(post.nodeFile);
+    if(post.nodeFile && (!file || !nodeFile || !signedEpoch || !await verify(post.from,key,fileKeySignature,fileKeyProof(room.id,epoch,post))))
+      throw Error('group_invalid_file_key');
     const profile = profileProof && parseGroupProfile({ ...profileProof, by:post.from, publicKey:key });
     const entry = { id:post.id, from:post.from, text:post.text, sentAt, replyTo, packet, hash, epoch, audience,
       ...(validContext && predecessors?.length ? { after:predecessors } : {}),
       ...(validContext && post.forwarded === true ? { forwarded:true as const } : {}),
-      ...(file ? { file } : {}), ...(mentions.length ? { mentions } : {}), ...(action ? { action } : {}) };
+      ...(file ? { file } : {}), ...(nodeFile?{nodeFile}:{}), ...(mentions.length ? { mentions } : {}), ...(action ? { action } : {}) };
     const newState = previous
       ? { ...state, historicalReceiverData:new Map(state.historicalReceiverData).set(BigInt(epoch), { ...previous, secretTree:result.tree }) }
       : { ...state, secretTree:result.tree };

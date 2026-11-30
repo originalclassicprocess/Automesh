@@ -25,6 +25,13 @@
     <div><dt>{$i18n.text("Занято на ноде")}</dt><dd>{$i18n.system(formatBytes(quota.reservedBytes))} / {$i18n.system(formatBytes(quota.maxBytes))}</dd></div>
   </dl>
   <p class="note">{$i18n.text("Учтены ваши сохранённые файлы и незавершённые загрузки.")}</p>{/if}
+  {#if quota.groupObjects!==undefined}
+    <dl>
+      <div><dt>{$i18n.text(kind==='files'?'Свои файлы в группах':'Своих сообщений из групп')}</dt><dd>{kind==='files'?quota.groupFileOwn??0:quota.groupOwn??0}</dd></div>
+      <div><dt>{$i18n.text('Сохранено за участников')}</dt><dd>{kind==='files'?quota.groupFileRelayed??0:quota.groupRelayed??0}</dd></div>
+    </dl>
+    <p class="note">{$i18n.text('Сообщение группы занимает один слот для всех получателей. Файл дополнительно занимает один файловый слот. Квота учитывается у первого загрузившего.')}</p>
+  {/if}
 {:else}<p class="note">{$i18n.text("Квота не получена. Проверьте связь с нодой; она должна поддерживать передачу сведений о квотах.")}</p>{/if}
 {#if snapshot}<small>{$i18n("m_9fa2d4473d85", {v0: (new Date(snapshot.checkedAt).toLocaleTimeString($uiLocale)), v1: (fresh?'':$i18n.text("Текущая доступность квоты не подтверждена."))})}</small>{/if}
 <style>

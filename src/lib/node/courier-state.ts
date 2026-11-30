@@ -1,22 +1,23 @@
 import { digest, uuid } from '$lib/groups/protocol';
 import type { GroupNodeReference } from '$lib/groups/GroupController';
-import {validateQueueSource,type QueueSource,type CourierBundle,type CourierJob,type CourierKey} from './courier-crypto';
+import {validateQueueSource,type DeliverySource,type CourierBundle,type CourierJob,type CourierKey} from './courier-crypto';
 import type { NodeAddress } from './offline-crypto';
 import { homeNodeUrl } from './client';
 import { isValidAccountId } from '$lib/addressing/bech32m.js';
 import { courierId, COURIER_MAX_PACKET, COURIER_TTL } from './courier-protocol.js';
-import { validateManifest, type AttachmentManifest } from './attachment-crypto';
+import { validateManifest, validateSharedManifest, type AttachmentManifest } from './attachment-crypto';
+import { restoreSharedQueue, type SharedQueueState } from './shared-group-outbox';
 import type { CourierHop } from './courier-crypto';
 import { validateAttachment } from './attachment-protocol.js';
 import {MAX_PRIVATE_COURIER_KEYS,validateKeyLifetime,validateKeySource} from './courier-prekeys.js';
-export type IncomingAttachment = { job: CourierJob; hop: CourierHop; manifest: AttachmentManifest; nextIndex: number; source?:QueueSource; group?: GroupNodeReference };
+export type IncomingAttachment = { job: CourierJob; hop: CourierHop; manifest: AttachmentManifest; nextIndex: number; source?:DeliverySource; group?: GroupNodeReference };
 const validGroupRef = (ref: GroupNodeReference | undefined) =>
-  uuid(ref?.group) && digest(ref?.hash) && (ref?.file === undefined || ref.file === true);
+  uuid(ref?.group) && digest(ref?.hash) && (ref?.file === undefined || ref.file === true) && (ref?.shared===undefined||ref.shared===true);
 export type CourierState = { version: 1|2|3; enabled: boolean; node: (NodeAddress & { address: string }) | null;
   keys: CourierKey[]; bundles: Record<string, CourierBundle>; used: Record<string, number>;
   pending: CourierJob[]; acks: { id: string; sender: string; digest: string; receipt: string; expiresAt: number }[];
   groupJobs?: Record<string, GroupNodeReference>;
-  outgoingFiles: Record<string, AttachmentManifest>; incomingFiles: IncomingAttachment[] };
+  outgoingFiles: Record<string, AttachmentManifest>; incomingFiles: IncomingAttachment[]; sharedQueue?:SharedQueueState };
 export const emptyCourierState = (): CourierState => ({ version: 1, enabled: false, node: null, keys: [], bundles: {}, used: {}, pending: [], acks: [], outgoingFiles: {}, incomingFiles: [] });
 // Used by history/file cleanup as well as migration; never leave an orphaned
 // file key pointing at a removed pending job in the next encrypted snapshot.
@@ -37,7 +38,8 @@ export function restoreCourierState(value: unknown): CourierState {
   if (value === undefined) return emptyCourierState();
   if (!value || typeof value !== 'object') throw new Error('invalid_courier_state');
   const raw = structuredClone(value as CourierState);
-  const s = { ...raw, outgoingFiles: raw.outgoingFiles ?? {}, incomingFiles: raw.incomingFiles ?? [] };
+  const s = { ...raw, outgoingFiles: raw.outgoingFiles ?? {}, incomingFiles: raw.incomingFiles ?? [],
+    ...(raw.sharedQueue!==undefined?{sharedQueue:restoreSharedQueue(raw.sharedQueue)}:{}) };
   if (!s || ![1,2,3].includes(s.version) || typeof s.enabled !== 'boolean' || !Array.isArray(s.keys) || s.keys.length > MAX_PRIVATE_COURIER_KEYS ||
       !Array.isArray(s.pending) || s.pending.length > 100 || !Array.isArray(s.acks) || s.acks.length > 2000 ||
       !s.bundles || !s.used || Object.keys(s.bundles).length > 50 || Object.keys(s.bundles).some(id => !isValidAccountId(id)) ||
@@ -75,10 +77,18 @@ export function restoreCourierState(value: unknown): CourierState {
   const incomingIds = new Set();
   for (const r of s.incomingFiles) {
     if (r.group !== undefined && (!validGroupRef(r.group) || !r.group.file)) throw Error('invalid_group_node_jobs');
-    if(r.source){validateQueueSource(r.source,r.job?.body?.from,r.job?.body?.to,true);if(r.source.address!==r.job?.body?.courier)throw Error('invalid_courier_source');}
+    if(r.source){
+      if('groupQueue' in r.source){
+        validateKeySource({url:r.source.url,nodeId:r.source.nodeId});
+        if(r.source.groupQueue!==true||!r.job.body.shared||!r.group?.shared)throw Error('invalid_courier_source');
+      } else validateQueueSource(r.source,r.job?.body?.from,r.job?.body?.to,true);
+      if(r.source.address!==r.job?.body?.courier)throw Error('invalid_courier_source');
+    }
     if (!r.job?.body?.attachment || !courierId(r.job.body.id) || incomingIds.has(r.job.body.id) || !isValidAccountId(r.job.body.from) || !isValidAccountId(r.job.body.to) ||
         !Number.isSafeInteger(r.nextIndex) || r.nextIndex < 0 || r.nextIndex > r.job.body.attachment.chunks || r.job.body.packet.length > COURIER_MAX_PACKET || !r.hop?.body) throw new Error('invalid_courier_files');
-    validateManifest(r.manifest, r.job.body.from, r.job.body.to, r.job.body.id); incomingIds.add(r.job.body.id);
+    if(r.job.body.shared)validateSharedManifest(r.manifest,r.job.body.from,r.job.body.to,r.job.body.id,r.job.body.shared);
+    else validateManifest(r.manifest, r.job.body.from, r.job.body.to, r.job.body.id);
+    incomingIds.add(r.job.body.id);
     if (JSON.stringify(r.manifest.attachment) !== JSON.stringify(validateAttachment(r.job.body.attachment))) throw new Error('invalid_courier_files');
   }
   return structuredClone(s);

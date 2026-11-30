@@ -1,5 +1,6 @@
 import { isValidAccountId } from '$lib/addressing/bech32m.js';
 import { FILE_CHUNK_BYTES } from '$lib/chat/file-transfer';
+import { parseGroupSeal, type GroupNodeSeal } from './node-object';
 
 export const MAX_GROUP_MEMBERS = 10;
 // Wire inventory page size, not a limit on durable conversation history.
@@ -10,6 +11,7 @@ export const GROUP_KEY_HISTORY = 4;
 export const GROUP_CHANGE_HISTORY = 24;
 export const GROUP_TEXT_BYTES = 2048;
 export const GROUP_PACKET_BYTES = 40 * 1024;
+export const GROUP_MLS_PACKET_BYTES = 8192;
 export const GROUP_RECEIPT_BATCH = 24;
 export const GROUP_PREFIX = '\u0000automesh-group-v1:';
 export const MAX_GROUPS = 12;
@@ -74,7 +76,7 @@ export type GroupFrame =
   | { type: 'invite'; group: string; title: string; members: string[] }
   | { type: 'join' | 'welcome'; group: string; packet: string }
   | { type: 'welcome-proof'; group: string; packet: string; proof: GroupProof }
-  | { type: 'message'; group: string; packet: string }
+  | { type: 'message'; group: string; packet: string; seal?:GroupNodeSeal }
   | { type: 'ack'; group: string; hash: string }
   | { type: 'file-ack'; group: string; hashes: string[] }
   | { type: 'receipts'; group: string; receipts: GroupReceipt[] }
@@ -109,8 +111,12 @@ export function parseGroupFrame(value: unknown): GroupFrame | null {
       return groupTitle(frame.title) && groupMembers(frame.members) ? { type:'invite', group, title:frame.title, members:frame.members } : null;
     case 'join':
     case 'welcome':
-    case 'message':
-      return encodedMls(frame.packet, frame.type === 'message' ? 6000 : 28000) ? { type:frame.type, group, packet:frame.packet } : null;
+      return encodedMls(frame.packet) ? { type:frame.type, group, packet:frame.packet } : null;
+    case 'message': {
+      const seal=parseGroupSeal(frame.seal);
+      return encodedMls(frame.packet,GROUP_MLS_PACKET_BYTES) && (frame.seal===undefined || !!seal)
+        ? {type:'message',group,packet:frame.packet,...seal?{seal}:{}} : null;
+    }
     case 'welcome-proof':
       return encodedMls(frame.packet) && validGroupProof(frame.proof)
         ? { type:'welcome-proof', group, packet:frame.packet,

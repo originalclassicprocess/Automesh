@@ -1,8 +1,11 @@
 import { normalizeFileOffer, type FileOffer } from '$lib/chat/file-transfer';
 import { base64, unbase64 } from './offline-crypto';
 import { ATTACHMENT_PROTOCOL, ATTACHMENT_CHUNK_BYTES, FILE_POLICY_BYTES, validateAttachment, attachmentPartBytes } from './attachment-protocol.js';
+import type { GroupNodeSeal } from '$lib/groups/node-object';
+import { groupFileContext, parseGroupSeal } from '$lib/groups/node-object';
+import { groupQueueId } from './group-queue-protocol';
 export type Attachment = { protocol: string; id: string; size: number; chunks: number; chunkBytes: number; bytes: number; digest: string };
-export type AttachmentManifest = { protocol: string; attachment: Attachment; offer: FileOffer; key: string; nonce: string; from: string; to: string };
+export type AttachmentManifest = { protocol: string; attachment: Attachment; offer: FileOffer; key: string; nonce: string; from: string; to: string; shared?:GroupNodeSeal };
 export const FILE_CONTENT_PREFIX = '\u0000automesh-attachment-v1:';
 export const EPHEMERAL_FILE_PREFIX = '\u0000automesh-attachment-v2:';
 const buffer = (v: Uint8Array) => v.buffer.slice(v.byteOffset, v.byteOffset + v.byteLength) as ArrayBuffer;
@@ -12,9 +15,18 @@ export async function attachmentHash(bytes: Uint8Array) {
 export function validateManifest(m: AttachmentManifest, from: string, to: string, id: string): AttachmentManifest {
   validateAttachment(m?.attachment);
   const offer = normalizeFileOffer(m?.offer);
-  if (m.protocol !== ATTACHMENT_PROTOCOL || !offer || offer.id !== id || offer.size !== m.attachment.size || m.from !== from || m.to !== to ||
+  if (m.shared || m.protocol !== ATTACHMENT_PROTOCOL || !offer || offer.id !== id || offer.size !== m.attachment.size || m.from !== from || m.to !== to ||
       !/^[A-Za-z0-9_-]{43}$/.test(m.key) || !/^[A-Za-z0-9_-]{11}$/.test(m.nonce) ||
       base64(unbase64(m.key)) !== m.key || base64(unbase64(m.nonce)) !== m.nonce) throw new Error('invalid_attachment_manifest');
+  return m;
+}
+export function validateSharedManifest(m:AttachmentManifest,from:string,to:string,id:string,seal:GroupNodeSeal):AttachmentManifest {
+  if(!parseGroupSeal(seal)||!m?.shared||JSON.stringify(m.shared)!==JSON.stringify(seal)||
+      !seal.body.members.includes(from)||!seal.body.members.includes(to)||seal.body.author===to||groupQueueId(seal)!==id||
+      m.from!==seal.body.author||m.to!==groupFileContext(seal.body.group,seal.body.epoch,seal.body.members)||
+      m.offer?.id!==seal.body.message||JSON.stringify(m.attachment)!==JSON.stringify(seal.body.attachment))throw Error('invalid_attachment_manifest');
+  // Reuse the exact secret/offer validation, without weakening the private path.
+  validateManifest({...m,shared:undefined},m.from,m.to,m.offer.id);
   return m;
 }
 async function part(m: AttachmentManifest, index: number, bytes: Uint8Array, encrypt: boolean) {

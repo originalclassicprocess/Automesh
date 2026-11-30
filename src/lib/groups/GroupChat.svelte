@@ -250,7 +250,8 @@
   const visible = new Set<string>();
   const deferredReads = new Set<string>();
   let mounted = false, readFrame = 0;
-  onMount(() => { mounted = true; });
+  let deliveryNow=$state(Date.now());
+  onMount(() => { mounted = true;const timer=setInterval(()=>deliveryNow=Date.now(),30000);return()=>clearInterval(timer); });
 
   function queueRead() {
     if (readFrame || !trackReads || blocked || !visible.size) return;
@@ -628,7 +629,7 @@
       {#each rendered as message, localIndex (message.id)}
         {@const i = localIndex + historyOffset}
         {@const original = message.replyTo ? byId.get(message.replyTo) : undefined}
-        {@const delivery = groupDelivery(room, message, self, readyFile(message), deliveryPhase(message.hash), searching)}
+        {@const delivery = groupDelivery(room, message, self, readyFile(message), deliveryPhase(message.hash), searching,deliveryNow)}
         {@const sent = message.sentAt === undefined ? undefined : new Date(message.sentAt)}
         {@const dateMoved = sent && dates[i] !== sent.toDateString()}
         {@const replies = replyCounts.get(message.id) ?? 0}
@@ -830,8 +831,8 @@
 {/if}
 
 {#if routeMessage}
-  {@const delivery = groupDelivery(room, routeMessage, self, readyFile(routeMessage), deliveryPhase(routeMessage.hash), searching)}
-  {@const recipients = groupRecipients(room, routeMessage)}
+  {@const delivery = groupDelivery(room, routeMessage, self, readyFile(routeMessage), deliveryPhase(routeMessage.hash), searching,deliveryNow)}
+  {@const recipients = groupRecipients(room, routeMessage,deliveryNow)}
   <CompactDialog title={$i18n.text(routeView === 'status' ? 'Статус сообщения' : 'Путь сообщения')} literalTitle onClose={() => { routeId = ''; queueRead(); }}>
     {#if routeView === 'status'}
       <p><strong>{$i18n.system(delivery.status.label)}{delivery.count ? ' ' + delivery.count : ''}</strong></p>
@@ -853,6 +854,12 @@
       {/if}
     {/if}
     {#if routeMessage.fileNode}<p>{$i18n.text('Файл получен с ноды')}</p>{/if}
+    {#if routeMessage.nodeStorage}
+      <p>{$i18n.text('Общая копия для участников на момент отправки')}</p>
+      <p>{$i18n.text('Срок хранения до')} · {new Date(routeMessage.nodeStorage.expiresAt).toLocaleString($locale)}</p>
+      <p>{$i18n.text('Копия удаляется после получения всеми или через 7 суток. Прочтение не требуется.')}</p>
+      {#if routeMessage.nodeStorage.status==='acknowledged'}<p>{$i18n.text('Общая копия удалена: все получатели подтвердили сохранение.')}</p>{/if}
+    {/if}
     {#if routeMessage.route}
       <p>{routeMessage.route.node ? $i18n.text('Получено с ноды') : $i18n.text('Получено по P2P')}</p>
       {#if routeMessage.route.node}<p class="route-peer">{$i18n.text('Нода')} · {routeMessage.route.node}</p>{/if}
