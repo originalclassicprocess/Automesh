@@ -19,6 +19,7 @@ import type { GroupNodePost, GroupNodeReference } from '$lib/groups/GroupControl
 import type { GroupNodeStatus, GroupEntry } from '$lib/groups/storage';
 import { createAttachmentManifest, decryptAttachmentPart, encryptAttachmentPart, attachmentHash, FILE_CONTENT_PREFIX, EPHEMERAL_FILE_PREFIX, validateManifest, validateSharedManifest, type AttachmentManifest } from './attachment-crypto';
 import { SharedGroupOutbox, emptySharedQueue } from './shared-group-outbox';
+import { transferredPartBytes } from '$lib/chat/transfer-progress';
 import { GROUP_QUEUE_PROTOCOL, groupQueueId } from './group-queue-protocol';
 import { parseGroupSeal, type GroupSharedPost } from '$lib/groups/node-object';
 import type { DeliverySource, GroupQueueSource } from './courier-crypto';
@@ -53,8 +54,10 @@ type Port = { address: string; identity: IdentityProvider; state(): CourierState
       receive(peer:string,job:CourierJob,node:string):Promise<{ref:GroupNodeReference;manifest?:AttachmentManifest}|undefined>;
       record(ref:GroupNodeReference,statuses:Record<string,GroupNodeStatus>,storage:NonNullable<GroupEntry['nodeStorage']>):Promise<void>;
       activity?(ref:GroupNodeReference,active:boolean):void;
+      progress?(ref:GroupNodeReference,bytes:number):void;
     };
     files?: {
+      progress?(ref: GroupNodeReference, bytes: number, uploading: boolean): void;
       load(ref: GroupNodeReference): Promise<Uint8Array | null>;
       receive(peer: string, frame: Extract<GroupFrame, { type:'message' }>, node: string, offer: FileOffer): Promise<GroupNodeReference | undefined>;
       allowed(ref: GroupNodeReference, peer: string, offer: FileOffer): boolean;
@@ -125,7 +128,8 @@ export class CourierController {
       state:()=>port.state().sharedQueue??emptySharedQueue(),update:sharedQueue=>this.update({...port.state(),sharedQueue}),
       persist:()=>this.persist(),request:(path,body)=>this.request(path,body),pace:ms=>this.pace(ms),wake:()=>this.wake(),error:value=>port.error(value),
       groups:{posts:()=>groups.shared!.posts(),eligible:ref=>groups.shared!.eligible(ref),
-        record:(ref,statuses,storage)=>groups.shared!.record(ref,statuses,storage),load:ref=>groups.files!.load(ref),activity:(ref,active)=>groups.shared!.activity?.(ref,active)} });
+        record:(ref,statuses,storage)=>groups.shared!.record(ref,statuses,storage),load:ref=>groups.files!.load(ref),activity:(ref,active)=>groups.shared!.activity?.(ref,active),
+        progress:(ref,bytes)=>groups.shared!.progress?.(ref,bytes)} });
   }
   stop() { for(const [id,{peer}] of this.activities)this.activity(peer,id,undefined);this.active = false; this.abort.abort(); clearTimeout(this.timer); this.fileReplies.clear();for(const timer of this.directReplies.values())clearTimeout(timer);this.directReplies.clear(); }
   settled() { return Promise.allSettled([this.chain,...this.stockPolls.values(),...this.remotePolls.values(),...this.groupPolls.values(),this.cleanupRun]); }
@@ -888,15 +892,16 @@ export class CourierController {
   private async uploadFile(job: CourierJob): Promise<boolean> {
     const m = this.port.state().outgoingFiles[job.body.id], io = this.port.files;
     if (!m || !io) throw new Error('attachment_source_missing');
+    const group = this.port.state().groupJobs?.[job.body.id];
+    const progress = (bytes:number) => group ? this.port.groups?.files?.progress?.(group,bytes,true) : io.progress(job.body.to,job.body.id,bytes,true);
     const status = await this.request('/outbox/file/start', { job });
     if (['canceled','expired'].includes(status.status)) { await this.finishQueue(job,status.status); return false; }
-    if (status.acknowledged || status.complete) {this.activity(job.body.to,job.body.id,'uploading');this.port.issue?.(job.body.to,job.body.id,undefined);io.progress(job.body.to,job.body.id,m.offer.size,true);return true;}
+    if (status.acknowledged || status.complete) {this.activity(job.body.to,job.body.id,'uploading');this.port.issue?.(job.body.to,job.body.id,undefined);progress(m.offer.size);return true;}
     if (!Array.isArray(status.received) || status.received.length > m.attachment.chunks || status.received.some((i: number) => !Number.isSafeInteger(i) || i < 0 || i >= m.attachment.chunks)) throw new Error('invalid_attachment_status');
     const received = new Set<number>(status.received), missing = Array.from({ length: m.attachment.chunks }, (_, i) => i).filter(i => !received.has(i));
     this.activity(job.body.to,job.body.id,'uploading');
     this.port.issue?.(job.body.to,job.body.id,undefined);this.port.error('');
-    io.progress(job.body.to,job.body.id,Math.min(m.offer.size,received.size*m.attachment.chunkBytes),true);
-    const group = this.port.state().groupJobs?.[job.body.id];
+    progress(transferredPartBytes(m.offer.size,m.attachment.chunkBytes,received));
     const bytes = group ? await this.port.groups?.files?.load(group) : await io.load(job.body.to, job.body.id);
     if (!bytes) throw new Error('attachment_source_missing');
     try {
@@ -911,7 +916,7 @@ export class CourierController {
         if (result.stored !== index) throw new Error('invalid_attachment_status');
         if (!received.size) this.trace({ uploadStartedAt:Date.now() });
         received.add(index);
-        io.progress(job.body.to, job.body.id, Math.min(m.offer.size, received.size * m.attachment.chunkBytes), true);
+        progress(transferredPartBytes(m.offer.size,m.attachment.chunkBytes,received));
         if (received.size < m.attachment.chunks) await this.pace(150);
       }
       await this.persist(); return received.size === m.attachment.chunks;
@@ -1058,6 +1063,8 @@ export class CourierController {
       let cached=(group ? await groupFiles?.load(group) : await io.cached?.(peer,m.offer))??null;this.current();
       if(cached&&(cached.length!==m.offer.size||await attachmentHash(cached)!==m.offer.sha256)){cached.fill(0);cached=null;}this.current();
       if(!allowed() || !cached&&!accepted()){cached?.fill(0);continue;}
+      if (group) groupFiles?.progress?.(group, Math.min(m.offer.size, r.nextIndex * m.attachment.chunkBytes), false);
+      else io.progress(peer, id, Math.min(m.offer.size, r.nextIndex * m.attachment.chunkBytes), false);
       if(attempted.size>=2){cached?.fill(0);this.wake();continue;}
       attempted.add(id);
       for (let n = 0; !cached&&n < 8 && r.nextIndex < m.attachment.chunks; n++) {
@@ -1070,7 +1077,8 @@ export class CourierController {
         try { await io.savePart(peer, id, index, plain); } finally { plain.fill(0); } this.current();
         if (index === 0) this.trace({ downloadStartedAt:Date.now() });
         r.nextIndex++;
-        io.progress(peer, id, Math.min(m.offer.size, r.nextIndex * m.attachment.chunkBytes), false);
+        if (group) groupFiles?.progress?.(group, Math.min(m.offer.size, r.nextIndex * m.attachment.chunkBytes), false);
+        else io.progress(peer, id, Math.min(m.offer.size, r.nextIndex * m.attachment.chunkBytes), false);
         await this.persist();
         if (!reply.pull && r.nextIndex < m.attachment.chunks) await this.pace(75);
       }

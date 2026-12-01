@@ -33,7 +33,7 @@ async function fixture(count=8) {
       incomingFiles:new Map(),sendingFiles:new Map(),automaticFileBytes:0,receivePump:null,authGeneration:1,profileSwitchBusy:false,endingSession:false,switchingTrust:false,memoryBusy:false,panicBusy:false,
       autoReceiveFilesEnabled:true,trustedSession:false,chatStoreKey:null,courierState:{incomingFiles:[]},courierDelivery:{wake:vi.fn()},status:'',
       navigationBusy:()=>false,persistLocalChats:vi.fn(async()=>true),useCachedSticker:vi.fn(async()=>false),incomingNotification:vi.fn(),
-      scheduleFileRetry:vi.fn(),offerFile:vi.fn(),setDeliveryStatus,Date,Symbol,Map,Set,Promise,
+      scheduleFileRetry:vi.fn(),offerFile:vi.fn(),outgoingIssue:vi.fn(),setDeliveryStatus,Date,Symbol,Map,Set,Promise,
       fileTransferKey:(peer,id)=>`${peer}:${id}`,
     };
     c.getFileBytes=async(_peer,id)=>c.sessionFiles.get(id);
@@ -64,6 +64,24 @@ async function fixture(count=8) {
 }
 
 describe('direct file queue recovery in the application host',()=>{
+  it('publishes progress on every chunk even below the old eight-part interval',async()=>{
+    const f=await fixture(1),s=f.sender,updates=[];
+    const update=s.updateFileEntry;s.updateFileEntry=(peer,id,patch)=>{if(patch.fileProgress!==undefined)updates.push(patch.fileProgress);update(peer,id,patch);};
+    await s.sendFileData('peer',f.messages[0].id,s.chat);
+    expect(updates).toEqual([0,FILE_CHUNK_BYTES,2*FILE_CHUNK_BYTES,3*FILE_CHUNK_BYTES,f.bytes[0].length]);
+    expect(s.sessionChats.byPeer.peer.messages[0].fileStatus).toBe('offered'); // no durable recipient ACK yet
+  });
+  it('retries a transient direct failure but reports missing local bytes as actionable',async()=>{
+    const f=await fixture(1),s=f.sender,id=f.messages[0].id;
+    s.chat.sendFileChunk=async()=>{throw Error('temporary connection loss');};
+    await s.sendFileData('peer',id,s.chat);
+    expect(s.scheduleFileRetry).toHaveBeenCalledWith('peer',id,s.chat);
+    expect(s.outgoingIssue).not.toHaveBeenCalledWith('peer',id,'local_storage',expect.anything());
+    s.scheduleFileRetry.mockClear();s.sessionFiles.clear();
+    await s.sendFileData('peer',id,s.chat);
+    expect(s.outgoingIssue).toHaveBeenCalledWith('peer',id,'local_storage',expect.anything());
+    expect(s.scheduleFileRetry).not.toHaveBeenCalled();
+  });
   it('reserves before a delayed cache lookup and never resets the same active buffer',async()=>{
     const f=await fixture(1),gate=deferred(),r=f.receiver;
     r.useCachedSticker=vi.fn(async()=>{await gate.promise;return false;});

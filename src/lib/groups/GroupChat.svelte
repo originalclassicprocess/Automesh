@@ -11,6 +11,8 @@
   import MessageReactions from '$lib/chat/MessageReactions.svelte';
   import ReactionPicker from '$lib/chat/ReactionPicker.svelte';
   import MessageDelivery from '$lib/chat/MessageDelivery.svelte';
+  import TransferBadges from '$lib/chat/TransferBadges.svelte';
+  import type { FileProgress } from '$lib/chat/transfer-progress';
   import MessageSelectionBar from '$lib/chat/MessageSelectionBar.svelte';
   import ChatSearch from '$lib/chat/ChatSearch.svelte';
   import { selectEveryMessage, selectionSummary, toggleSelection } from '$lib/chat/message-selection';
@@ -33,15 +35,16 @@
   import { GROUP_TEXT_BYTES, MAX_GROUP_MEMBERS } from './protocol';
   import { applyGroupEdit, groupCanAddress, groupCanEdit, groupEdits, groupPins, groupReactions, type GroupActionRequest } from './actions';
   import { groupChronology, groupEntryUnread, type GroupComposerDraft, type GroupEntry, type GroupRoom } from './storage';
-  import { groupChatEntry, groupDelivery, groupRecipients, type GroupDeliveryPhase } from './presentation';
+  import { groupChatEntry, groupDelivery, groupRecipients, groupTransferEntry, type GroupDeliveryPhase } from './presentation';
   import { editGroupMentions, groupMentionParts, mentionQuery, moveGroupMentions, type GroupMention, type MentionEdit } from './mentions';
 
-  let { room, self, name, photo, connected, searching, deliveryPhase, blocked, welcomeFailed, contacts, invite, exclude, leave, trackReads, markRead, scroll, jump, accept, send,
+  let { room, self, name, photo, connected, searching, deliveryPhase, fileProgress = () => undefined, blocked, welcomeFailed, contacts, invite, exclude, leave, trackReads, markRead, scroll, jump, accept, send,
     library, loadSticker, manageStickers, sendSticker, autoplay, loadAttachment, obtainAttachment, saveAttachment, previewPack, openPack, saveMedia,
     canRequestPack, requestPack, canMention, openProfile, forward, forwardDone, hide, update, saveDraft, sync, direct, back }: {
     room: GroupRoom; self: string; name(peer: string): string; photo(peer: string): string;
     connected: ReadonlySet<string>; blocked: boolean; welcomeFailed: boolean;
     searching: ReadonlySet<string>; deliveryPhase(hash: string): GroupDeliveryPhase | undefined;
+    fileProgress?(hash: string): FileProgress | undefined;
     contacts: string[]; invite(peer: string): Promise<void>; exclude(peer: string): Promise<void>; leave(successor?: string): Promise<void>;
     trackReads: boolean; markRead(hashes: string[]): Promise<void>;
     scroll: ReturnType<typeof createChatScroll>; jump: boolean;
@@ -158,6 +161,7 @@
   const pins = $derived(groupPins(room));
   const ownPin = $derived(pins.find(pin => pin.actor === self)?.targetId);
   const timeline = $derived(groupChronology(room.entries).filter(entry => !entry.hidden).map(entry => applyGroupEdit(entry, edits)));
+  const transfers = $derived(timeline.filter(entry=>entry.file).map(entry=>groupTransferEntry(room,entry,self,readyFile(entry),fileProgress(entry.hash),deliveryPhase(entry.hash))));
   function initialHistoryStart() {
     const entries = groupChronology(room.entries).filter(entry => !entry.hidden);
     const anchor = scroll.firstVisible(room.id);
@@ -598,6 +602,7 @@
 {#if searchOpen}
   <ChatSearch messages={searchable} focus onJump={id => showOriginal(id, 'instant')} onClose={() => closeSearch()} />
 {/if}
+<TransferBadges messages={transfers} onJump={id=>showOriginal(id,'instant')} />
 {#if selecting}
   <div class="group-selection-row">
     <MessageSelectionBar messages={timeline} {selected} busy={busy || blocked}
@@ -629,7 +634,8 @@
       {#each rendered as message, localIndex (message.id)}
         {@const i = localIndex + historyOffset}
         {@const original = message.replyTo ? byId.get(message.replyTo) : undefined}
-        {@const delivery = groupDelivery(room, message, self, readyFile(message), deliveryPhase(message.hash), searching,deliveryNow)}
+        {@const progress = fileProgress(message.hash)}
+        {@const delivery = groupDelivery(room, message, self, readyFile(message), deliveryPhase(message.hash), searching,deliveryNow,progress)}
         {@const sent = message.sentAt === undefined ? undefined : new Date(message.sentAt)}
         {@const dateMoved = sent && dates[i] !== sent.toDateString()}
         {@const replies = replyCounts.get(message.id) ?? 0}
@@ -705,7 +711,7 @@
                 onReact={addressable ? emoji => react(message.id, emoji) : undefined} />{/if}
               {#if replies}<small class="reply-count" title={$i18n.text('Ответы в этой переписке')}>↩ {replies}</small>{/if}
               {#if message.from === self || message.file}
-                <MessageDelivery status={delivery.status} count={delivery.count} onDetails={() => showDelivery(message.id, 'status')} />
+                <MessageDelivery status={delivery.status} count={delivery.count} transfer={message.file ? progress ?? {bytes:0,total:message.file.size,uploading:message.from===self} : undefined} onDetails={() => showDelivery(message.id, 'status')} />
               {/if}
             </div>
           </MessageCard>
@@ -831,7 +837,7 @@
 {/if}
 
 {#if routeMessage}
-  {@const delivery = groupDelivery(room, routeMessage, self, readyFile(routeMessage), deliveryPhase(routeMessage.hash), searching,deliveryNow)}
+  {@const delivery = groupDelivery(room, routeMessage, self, readyFile(routeMessage), deliveryPhase(routeMessage.hash), searching,deliveryNow,fileProgress(routeMessage.hash))}
   {@const recipients = groupRecipients(room, routeMessage,deliveryNow)}
   <CompactDialog title={$i18n.text(routeView === 'status' ? 'Статус сообщения' : 'Путь сообщения')} literalTitle onClose={() => { routeId = ''; queueRead(); }}>
     {#if routeView === 'status'}

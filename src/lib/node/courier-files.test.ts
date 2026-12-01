@@ -26,6 +26,7 @@ describe('files through an opaque node without a direct peer connection', () => 
     let sendState = { ...emptyCourierState(), node: endpoint, enabled: true }, receiveState = { ...emptyCourierState(), ...(http ? { node: endpoint } : {}) };
     const encrypted = new Map<number, Uint8Array>(), savedParts = new Map<number, Uint8Array>();
     let stored: CourierJob | null = null, receipt = '', completed: Uint8Array | null = null,chunkRequests=0;
+    const uploadProgress:number[]=[],downloadProgress:number[]=[];
     let receiverCommitted = emptyCourierState();
     const request = async (_url: string, _node: string, _identity: unknown, _address: string, path: string, body: any): Promise<any> => {
       if (path === '/outbox/status') return { address: n.address, enabled: true, routes: { localInternet: 'connected' }, ...(http ? { inboxProtocol: 'automesh-inbox-v1' } : {}), fileQueue: { protocol: ATTACHMENT_PROTOCOL, maxFileBytes: FILE_POLICY_BYTES } };
@@ -51,7 +52,7 @@ describe('files through an opaque node without a direct peer connection', () => 
     const sender = () => new CourierController({ ...a, state: () => sendState, update: s => { sendState = s as typeof sendState; }, chats: () => sending,
       persist: async () => true, receive: () => { throw new Error('unexpected_text'); }, delivery: (peer, mid, value) => { sending = setDeliveryStatus(sending, peer, mid, value); },
       publish: async () => {}, error: () => {}, request,
-      files: { load: async () => original.slice(), offer: () => {}, accepted: () => false, progress: () => {}, complete: async () => {}, savePart: async () => {}, loadPart: async () => null, cleanup: async () => {} } });
+      files: { load: async () => original.slice(), offer: () => {}, accepted: () => false, progress: (_peer,_id,bytes) => {uploadProgress.push(bytes);}, complete: async () => {}, savePart: async () => {}, loadPart: async () => null, cleanup: async () => {} } });
     const receiver = () => new CourierController({ ...b, state: () => receiveState, update: s => { receiveState = s; }, chats: () => receiving,
       persist: async () => { receiverCommitted = restoreCourierState(receiveState); return true; }, receive: () => { throw new Error('unexpected_text'); },
       delivery: () => {}, publish: async () => {}, error: () => {}, ...(http ? { request } : {}),
@@ -59,7 +60,7 @@ describe('files through an opaque node without a direct peer connection', () => 
         receiving = receiveFileMessage(receiving, { id: offer.id, from: peer, text: '', timestamp, direction: 'incoming', file: offer,
           details: offer.details, fileStatus: 'offered', courierVia });
       }, accepted: (peer, mid) => receiving.byPeer[peer]?.messages.some(m => m.id === mid && m.fileAccepted === true),
-      progress: (peer, mid, bytes) => { const message = receiving.byPeer[peer].messages.find(m => m.id === mid)!; message.fileProgress = bytes; message.fileStatus = 'receiving'; },
+      progress: (peer, mid, bytes) => { downloadProgress.push(bytes);const message = receiving.byPeer[peer].messages.find(m => m.id === mid)!; message.fileProgress = bytes; message.fileStatus = 'receiving'; },
       complete: async (peer, mid, bytes) => { completed = bytes.slice(); receiving.byPeer[peer].messages.find(m => m.id === mid)!.fileStatus = 'ready'; },
       savePart: async (_peer, _id, index, bytes) => { savedParts.set(index, bytes.slice()); }, loadPart: async (_peer, _id, index) => savedParts.get(index)?.slice() ?? null,
       cleanup: async () => { savedParts.clear(); } } });
@@ -72,6 +73,8 @@ describe('files through an opaque node without a direct peer connection', () => 
       const jobBefore = structuredClone(sendState.pending[0]);
       if (interruptedUpload) { source.stop(); sendState = restoreCourierState(sendState) as typeof sendState; source = sender(); }
       await source.poll(); expect(stored).toEqual(jobBefore); expect(sending.byPeer[b.address].messages[0].delivery).toBe('stored');
+      expect(uploadProgress.some(bytes=>bytes>0&&bytes<original.length)).toBe(true);
+      expect(uploadProgress.at(-1)).toBe(original.length);
       source.stop(); // Sender remains locked throughout every receive/retry below.
       const job = stored as unknown as CourierJob;
       const hop = await signCourier('hop', { protocol: COURIER_PROTOCOL, courier: n.address, id, digest: await cipherDigest(job.body.packet) }, n.identity);
@@ -91,6 +94,7 @@ describe('files through an opaque node without a direct peer connection', () => 
       target.stop(); receiveState = restoreCourierState(receiverCommitted); receiving = restoreChats(saveChats(receiving)); target = receiver();
       if (!http) await target.receive({ from: n.address, job, hop }, reply); await target.poll();
       }else{await target.poll();expect(chunkRequests).toBe(0);expect(savedParts.size).toBe(0);}
+      if(!cached){expect(downloadProgress.some(bytes=>bytes>0&&bytes<original.length)).toBe(true);expect(downloadProgress.at(-1)).toBe(original.length);}
       expect(completed).toEqual(original); expect(receipt).not.toBe(''); expect(receiveState.incomingFiles).toHaveLength(0);
       await verifyCourier(JSON.parse(receipt), 'receipt', b.address);
       expect(receiveState.keys).toHaveLength(0); expect(savedParts.size).toBe(0);

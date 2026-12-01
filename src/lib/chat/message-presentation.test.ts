@@ -23,7 +23,7 @@ describe('message presentation', () => {
   it('distinguishes incomplete files, node acknowledgement, and interruption', () => {
     expect(messageStatus(file).label).toBe('Отправляем 50%');
     expect(messageStatus({ ...file, delivery: 'stored' }).label).toBe('На ноде');
-    expect(messageStatus({ ...file, fileStatus: 'failed' }).tone).toBe('error');
+    expect(messageStatus({ ...file, fileStatus: 'failed' }).tone).toBe('waiting');
     expect(messageStatus({ ...file, direction: 'incoming', fileStatus: 'offered' }).label).toBe('Ожидает загрузки');
     expect(messageStatus({ ...file, direction: 'incoming', fileStatus: 'ready' }).tone).toBe('success');
     expect(messageStatus({ ...file, fileStatus: 'canceled' }).label).toBe('Остановлено');

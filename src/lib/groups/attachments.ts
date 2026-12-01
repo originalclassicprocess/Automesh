@@ -38,6 +38,7 @@ export class GroupAttachments {
     transport: GroupTransport;
     files: GroupFileStore;
     trackTransfer?(group: string, hash: string): () => void;
+    progress?(group: string, hash: string, bytes: number, uploading: boolean): void;
   }) {}
 
   private entry(group: string, hash: string, peer?: string, epoch?: number): { room: GroupRoom; entry: FileEntry } | undefined {
@@ -109,6 +110,7 @@ export class GroupAttachments {
         resolve(success);
       } };
       this.pending.set(ref.request, pending);
+      this.port.progress?.(ref.group, ref.hash, 0, false);
       pending.timer = setTimeout(() => pending.finish(false), REQUEST_TIMEOUT);
       void this.port.transport.send(peer, { ...ref, type:'file-request' }).catch(() => pending.finish(false));
     });
@@ -126,6 +128,7 @@ export class GroupAttachments {
     if (text.length !== Math.min(remaining, FILE_CHUNK_BYTES)) { pending.finish(false); return; }
     for (let i = 0; i < text.length; i++) pending.bytes[pending.offset + i] = text.charCodeAt(i);
     pending.offset += text.length;
+    this.port.progress?.(frame.group, frame.hash, pending.offset, false);
     if (pending.offset === pending.bytes.length) pending.finish(true);
     else {
       clearTimeout(pending.timer);
@@ -150,9 +153,10 @@ export class GroupAttachments {
       if (!bytes) return;
       for (let offset = 0; offset < bytes.length; offset += FILE_CHUNK_BYTES) {
         if (!this.entry(group, hash, peer, epoch)) break;
-        if (!offset) stop = this.port.trackTransfer?.(group, hash);
+        if (!offset) { stop = this.port.trackTransfer?.(group, hash); this.port.progress?.(group, hash, 0, true); }
         await this.port.transport.send(peer, { group, hash, epoch, request, type:'file-part', index:offset / FILE_CHUNK_BYTES,
           data:bytesToBase64(bytes.subarray(offset, offset + FILE_CHUNK_BYTES)) });
+        this.port.progress?.(group, hash, Math.min(bytes.length, offset + FILE_CHUNK_BYTES), true);
       }
     } catch { /* The recipient can try again after the direct route recovers. */ }
     finally { stop?.(); bytes?.fill(0); this.sharing.delete(peer); }

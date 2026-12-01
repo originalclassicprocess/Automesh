@@ -1,4 +1,6 @@
 import type { ChatEntry } from './session-chats';
+import { effectiveDeliveryIssue } from './node-transfer';
+import { deliveryNeedsAction } from '$lib/application/delivery-issues';
 
 export type TransferActivity = { count: number; active: number; waiting: number; failed: number; bytes: number; total: number; percent: number };
 export type TransferSummary = { outgoing: TransferActivity; incoming: TransferActivity };
@@ -19,9 +21,10 @@ export function transferActivity(messages: readonly ChatEntry[]): TransferSummar
       status !== 'receiving' && status !== 'failed' && !(m.fileAccepted && ['queued','offered'].includes(status ?? ''))) continue;
     const group = outgoing ? result.outgoing : result.incoming;
     const active=m.courierStage?m.courierStage==='uploading':status==='sending'||status==='receiving';
-    group.count++; group.failed += Number(status === 'failed'&&!m.courierStage);
+    const issue=effectiveDeliveryIssue(m),failed=!!issue&&deliveryNeedsAction(issue,m.deliveryError);
+    group.count++; group.failed += Number(failed);
     group.active += Number(active);
-    group.waiting += Number(!active&&(status!=='failed'||!!m.courierStage));
+    group.waiting += Number(!active&&!failed);
     group.total += m.file.size;
     group.bytes += Math.max(0,Math.min(m.file.size,Number.isFinite(m.fileProgress) ? m.fileProgress! : 0));
   }

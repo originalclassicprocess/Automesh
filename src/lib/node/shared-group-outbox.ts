@@ -9,6 +9,7 @@ import { signCourier, verifyCourier, type CourierJob } from './courier-crypto';
 import { GROUP_QUEUE_PROTOCOL, groupQueueId, groupQueueBody, groupQueueRecipients, validateGroupBatch } from './group-queue-protocol';
 import { COURIER_TTL, courierId } from './courier-protocol';
 import { isValidAccountId } from '$lib/addressing/bech32m';
+import { transferredPartBytes } from '$lib/chat/transfer-progress';
 export type GroupBatch={protocol:string;courier:string;from:string;id:string;expiresAt:number;packet:string;lanOnly:boolean;seal:GroupNodeSeal;publicKey:string;signatures:Record<string,string>};
 export type SharedPending={batch:GroupBatch;ref:GroupNodeReference;manifest?:AttachmentManifest;started?:true;stored?:true;custodian?:string};
 export type SharedKnown={courier:string;expiresAt:number;ref:GroupNodeReference;status:'stored'|'finished';custodian:string};
@@ -38,7 +39,8 @@ type SharedPort={
   request(path:string,body:unknown):Promise<any>;pace(ms:number):Promise<void>;wake():void;error(value:string):void;
   groups:{posts():Iterable<GroupSharedPost>;eligible(ref:GroupNodeReference):boolean;
     record(ref:GroupNodeReference,statuses:Record<string,GroupNodeStatus>,storage:NonNullable<GroupEntry['nodeStorage']>):Promise<void>;
-    load(ref:GroupNodeReference):Promise<Uint8Array|null>;activity?(ref:GroupNodeReference,active:boolean):void};
+    load(ref:GroupNodeReference):Promise<Uint8Array|null>;activity?(ref:GroupNodeReference,active:boolean):void;
+    progress?(ref:GroupNodeReference,bytes:number):void};
 };
 export class SharedGroupOutbox {
   private uploadOffset=0;
@@ -145,6 +147,8 @@ export class SharedGroupOutbox {
         if(!Array.isArray(status.received)||status.received.some((n:unknown)=>!Number.isInteger(n)||Number(n)<0||Number(n)>=p.manifest!.attachment.chunks))throw Error('invalid_attachment_part');
         await this.set({...this.port.state(),pending:this.port.state().pending.map(v=>v.batch.id===p.batch.id?{...v,started:true}:v)});
         const m=p.manifest!,bytes=await this.port.groups.load(p.ref);this.current();
+        const progress=()=>this.port.groups.progress?.(p.ref,transferredPartBytes(m.offer.size,m.attachment.chunkBytes,received));
+        progress();
         if(!bytes)throw Error('attachment_source_missing');
         try{
           if(bytes.length!==m.offer.size||await attachmentHash(bytes)!==m.offer.sha256)throw Error('attachment_source_changed');
@@ -153,8 +157,10 @@ export class SharedGroupOutbox {
           for(let index=0;index<m.attachment.chunks&&budget>0;index++){
             if(received.has(index))continue;
             const part=await encryptAttachmentPart(m,index,bytes.subarray(index*m.attachment.chunkBytes,Math.min(bytes.length,(index+1)*m.attachment.chunkBytes)));this.current();
-            try{await this.port.request('/outbox/file/part',{id:m.attachment.id,index,cipher:base64(part)});this.current();}finally{part.fill(0);}
+            try{const answer=await this.port.request('/outbox/file/part',{id:m.attachment.id,index,cipher:base64(part)});this.current();
+              if(answer?.stored!==index)throw Error('invalid_attachment_status');}finally{part.fill(0);}
             received.add(index);budget--;
+            progress();
             if(received.size<m.attachment.chunks)await this.port.pace(150);
           }
         }finally{bytes.fill(0);}

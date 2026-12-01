@@ -41,6 +41,7 @@ import { installFileDrop } from '$lib/chat/file-drop';
 import { autoSizeComposer } from '$lib/chat/composer-size';
 import ComposerEmojiToggle from '$lib/chat/ComposerEmojiToggle.svelte';
 import { groupChatEntry, type GroupDeliveryPhase } from '$lib/groups/presentation';
+import type { FileProgress } from '$lib/chat/transfer-progress';
 import { ComposerInput } from '$lib/chat/composer-input';
 import { otherUnreadCount } from '$lib/chat/chat-header';
 import MessageCard from '$lib/chat/MessageCard.svelte';
@@ -427,6 +428,7 @@ let groupConnectionRevision = $state(0);
 let groupController: GroupController | null = null;
 let groupSearchPeers = $state.raw<ReadonlySet<string>>(new Set());
 let groupDeliveryPhases = $state.raw<ReadonlyMap<string, GroupDeliveryPhase>>(new Map());
+let groupFileProgress = $state.raw<ReadonlyMap<string, FileProgress>>(new Map());
 const connectedGroupPeers = $derived.by(() => {
   void groupConnectionRevision;
   return new Set(groupRooms.flatMap(room => room.members).filter(peer => chat?.isDirectReady(peer)));
@@ -4440,8 +4442,9 @@ async function sendFileDataNow(peer: string, id: string, activeChat: ChatService
   try {
     const bytes = await getFileBytes(peer, id); scratch = bytes ?? undefined;
     if (!bytes || bytes.length !== entry.file.size || await sha256Hex(bytes) !== entry.file.sha256)
-      throw new Error('Файл больше не доступен в этом браузере.');
+      throw new Error('attachment_source_missing');
     if (sendingFiles.get(key) !== attempt || chat !== activeChat || !pendingFile(sessionChats.byPeer[peer]?.messages.find(m => m.id === id))) return;
+    outgoingIssue(peer,id,undefined);
     updateFileEntry(peer, id, { fileStatus: 'sending', fileProgress: 0 });
     for (let offset = 0, index = 0; offset < bytes.length; offset += FILE_CHUNK_BYTES, index++) {
       if (sendingFiles.get(key) !== attempt || chat !== activeChat || sessionChats.byPeer[peer]?.connection !== 'connected' ||
@@ -4449,8 +4452,7 @@ async function sendFileDataNow(peer: string, id: string, activeChat: ChatService
         !pendingFile(sessionChats.byPeer[peer]?.messages.find((message) => message.id === id)))
         throw new Error('Передача прервана.');
       await activeChat.sendFileChunk(id, index, bytes.subarray(offset, offset + FILE_CHUNK_BYTES), peer);
-      if (index % 8 === 0 || offset + FILE_CHUNK_BYTES >= bytes.length)
-        updateFileEntry(peer, id, { fileProgress: Math.min(offset + FILE_CHUNK_BYTES, bytes.length) });
+      updateFileEntry(peer, id, { fileProgress: Math.min(offset + FILE_CHUNK_BYTES, bytes.length) });
     }
     // An empty file has no chunks; the receiver completes it on acceptance.
     if (sendingFiles.get(key) === attempt && chat === activeChat && sessionChats.byPeer[peer]?.messages.find((message) => message.id === id)?.fileStatus !== 'ready') {
@@ -4459,7 +4461,9 @@ async function sendFileDataNow(peer: string, id: string, activeChat: ChatService
   } catch (e) {
 
     if (sendingFiles.get(key) === attempt && chat === activeChat && sessionChats.byPeer[peer]?.messages.find((message) => message.id === id)?.fileStatus !== 'canceled') {
-      updateFileEntry(peer, id, { fileStatus: 'failed', fileProgress: 0 });
+      updateFileEntry(peer, id, { fileStatus: 'failed' });
+      if (e instanceof Error && e.message === 'attachment_source_missing') outgoingIssue(peer,id,'local_storage',e);
+      else scheduleFileRetry(peer,id,activeChat);
       void persistLocalChats();
     }
   } finally { if (sendingFiles.get(key) === attempt) sendingFiles.delete(key); releaseFileScratch(scratch); }
@@ -4483,8 +4487,7 @@ async function receiveFileChunk(peer: string, id: string, index: number, chunk: 
       void activeChat.sendFileControl('cancel', id, peer).catch(() => {});
       return;
     }
-    if (transfer.nextIndex % 8 === 0 || transfer.received === entry.file.size)
-      updateFileEntry(peer, id, { fileProgress: transfer.received });
+    updateFileEntry(peer, id, { fileProgress: transfer.received });
     if (transfer.received !== entry.file.size) return;
     lease.phase = 'committing';
     const digest = await sha256Hex(transfer.bytes);
@@ -5400,6 +5403,16 @@ async function initializeChat() {
     screen === 'account' && !endingSession && !memoryBusy && !panicBusy;
   groupSearchPeers = new Set();
   groupDeliveryPhases = new Map();
+  groupFileProgress = new Map();
+  function updateGroupProgress(group: string, hash: string, bytes: number, uploading: boolean) {
+    if (!groupActive()) return;
+    const entry = groupRooms.find(room => room.id === group)?.entries.find(entry => entry.hash === hash);
+    // Relaying somebody else's file must not masquerade as our download.
+    if (!entry?.file || uploading !== (entry.from === groupAccount)) return;
+    groupFileProgress = new Map(groupFileProgress).set(groupFileStorageId(group, hash), {
+      bytes: Math.max(0, Math.min(entry.file.size, bytes)), total: entry.file.size, uploading,
+    });
+  }
   const groupWork = new Map<string | symbol, { key: string; phase: GroupDeliveryPhase }>();
   function setGroupWork(id: string | symbol, key: string, phase?: GroupDeliveryPhase) {
     if (!groupActive()) return;
@@ -5421,6 +5434,7 @@ async function initializeChat() {
       if (groupActive() && !groupWelcomeErrors.has(id)) groupWelcomeErrors = new Set([...groupWelcomeErrors, id]);
     },
     nodeEnabled:() => courierState.enabled && !!courierState.node,
+    progress:updateGroupProgress,
     lanOnly:()=>networkSettings.internetEnabled===false,
     trackTransfer: (group, hash) => {
       const token = Symbol(), key = groupFileStorageId(group, hash);
@@ -5597,12 +5611,14 @@ async function initializeChat() {
         shared:{posts:()=>groups.sharedNodePosts(),eligible:ref=>groups.canStoreShared(ref),
           receive:(peer,job,node)=>groups.receiveSharedNode(peer,job,node),
           record:(ref,statuses,storage)=>groups.recordSharedNodeState(ref,statuses,storage),
-          activity:(ref,active)=>setGroupWork('shared:'+ref.hash,groupFileStorageId(ref.group,ref.hash),active?'sending':undefined)},
+          activity:(ref,active)=>setGroupWork('shared:'+ref.hash,groupFileStorageId(ref.group,ref.hash),active?'sending':undefined),
+          progress:(ref,bytes)=>updateGroupProgress(ref.group,ref.hash,bytes,true)},
         posts:file => groups.nodePosts(file), eligible:(ref, peer) => groups.canStoreOnNode(ref, peer),
         release:(ref, peer) => groups.canReleaseNodeCopy(ref, peer),
         searching:(post, active) => setGroupWork('reserve:' + post.id, groupFileStorageId(post.group, post.hash), active ? 'searching' : undefined),
         status:(ref, peer, value) => groups.recordNodeStatus(ref, peer, value), receive:(peer, frame, node) => groups.receiveNodePost(peer, frame, node),
         files:{
+          progress:(ref,bytes,uploading)=>updateGroupProgress(ref.group,ref.hash,bytes,uploading),
           load:ref => groups.readFile(ref.group, ref.hash),
           receive:(peer, frame, node, offer) => groups.receiveNodeFile(peer, frame, node, offer),
           allowed:(ref, peer, offer) => !!groups.nodeFileOffer(ref, peer, offer),
@@ -7483,6 +7499,7 @@ async function changePassword(): Promise<void> {
           <GroupChat bind:this={groupChat} room={activeGroup} self={address} name={peer => groupContactName(activeGroup!, peer)} photo={contactPhoto}
             connected={connectedGroupPeers} blocked={navigationBusy()} welcomeFailed={groupWelcomeErrors.has(groupId)}
             searching={groupSearchPeers} deliveryPhase={hash => groupDeliveryPhases.get(groupFileStorageId(groupId, hash))}
+            fileProgress={hash => groupFileProgress.get(groupFileStorageId(groupId, hash))}
             contacts={newChatContacts}
             invite={async peer => {
               if (!groupController) throw new Error('group_inactive');
@@ -7754,7 +7771,7 @@ async function changePassword(): Promise<void> {
                 {#if replyCount(activeConversation.messages, message.id)}<small title={$i18n.text("Ответы в этой переписке")}>↩ {replyCount(activeConversation.messages, message.id)}</small>{/if}
                 {#if message.forwardedTo?.length}<small title={$i18n.text("Число чатов, куда вы сами переслали сообщение")}>↪ {message.forwardedTo.length}</small>{/if}
                 {#if message.direction === 'outgoing' || message.file}
-                  <MessageDelivery status={deliveryView} provenance={messageProvenance(message)} onDetails={() => messageTools = { id: message.id, view: 'status' }} />
+                  <MessageDelivery status={deliveryView} provenance={messageProvenance(message)} transfer={message.file ? {bytes:message.fileProgress??0,total:message.file.size,uploading:message.direction==='outgoing'} : undefined} onDetails={() => messageTools = { id: message.id, view: 'status' }} />
                 {/if}
               </div>
               </MessageCard>

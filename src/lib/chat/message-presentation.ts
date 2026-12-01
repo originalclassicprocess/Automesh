@@ -1,6 +1,7 @@
 import type { ChatEntry } from './session-chats';
 import { deliveryIssues, isDeliveryErrorCode, deliveryNeedsAction } from '$lib/application/delivery-issues';
 import {activeNodeTransfer,effectiveDeliveryIssue} from './node-transfer';
+import { transferPercent } from './transfer-progress';
 export type MessageStatus = { icon: string; label: string; detail: string; tone: 'waiting' | 'success' | 'error' | 'neutral' };
 export function messageProvenance(message: ChatEntry): string {
   return message.importedFromDevice ? 'История с другого устройства. Это не новая отправка.' :
@@ -49,16 +50,16 @@ export function messageStatus(message: ChatEntry, self = false, showRead = false
   const issue=effectiveDeliveryIssue(message);
   if(activeNodeTransfer(message)&&!issue){
     if(message.courierStage==='preparing')return result('◷',message.file?'Готовим файл для ноды':'Готовим сообщение для ноды','Подготавливаем зашифрованную отправку. Оставьте приложение открытым.', 'waiting');
-    const percent=message.file?Math.min(100,Math.max(0,Math.floor((message.fileProgress??0)/Math.max(1,message.file.size)*100))):0;
+    const percent=message.file?transferPercent(message.fileProgress??0,message.file.size):0;
     return result('↑',percent===100?'Подтверждаем приём нодой':`Загружаем на ноду ${percent}%`,'Загрузка по HTTPS. Сохранение на ноде и доставка собеседнику подтверждаются отдельно.', 'waiting');
   }
   if(issue&&(message.courierStage==='retrying'||deliveryNeedsAction(issue,message.deliveryError))){
     const [label,detail]=deliveryIssues[issue];return result(deliveryNeedsAction(issue,message.deliveryError)?'×':'◷',label,detail,deliveryNeedsAction(issue,message.deliveryError)?'error':'waiting');
   }
-  if (message.file && message.fileStatus === 'failed') return result('×', 'Передача прервалась', 'Передача файла не завершена. Можно повторить; это не означает, что само сообщение потеряно.', 'error');
+  if (message.file && message.fileStatus === 'failed') return result('◷', 'Ожидаем подключения', 'Передача пока не завершена. Локальная копия сохранена. Оставьте приложение открытым для повторной попытки; доступен также ручной повтор.', 'waiting');
   if (message.file && ['receiving', 'sending'].includes(message.fileStatus ?? '')) {
-    const percent = Math.min(100, Math.max(0, Math.round((message.fileProgress ?? 0) / Math.max(message.file.size, 1) * 100)));
-    return result('↑↓', `${message.fileStatus === 'receiving' ? 'Получаем' : 'Отправляем'} ${percent}%`, 'Процент показывает передачу байтов, а не подтверждение доставки или прочтения.');
+    const percent = transferPercent(message.fileProgress??0,message.file.size);
+    return result('↑↓', percent === 100 ? message.fileStatus === 'receiving' ? 'Проверяем и сохраняем' : 'Ждём подтверждения' : `${message.fileStatus === 'receiving' ? 'Получаем' : 'Отправляем'} ${percent}%`, 'Процент показывает передачу байтов, а не подтверждение доставки или прочтения.');
   }
   if (message.direction === 'incoming') {
     if (message.file && message.fileStatus !== 'ready') return result('◷', 'Ожидает загрузки', 'Сообщение с описанием файла получено; сам файл пока не загружен полностью. Выберите загрузку, чтобы получить файл.', 'neutral');
