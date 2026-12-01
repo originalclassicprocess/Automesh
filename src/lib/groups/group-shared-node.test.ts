@@ -38,6 +38,7 @@ async function fixture() {
     s.members=accounts.slice(0,2).map(a=>({address:a.address,publicKey:a.publicKey,senders:[]}));});
   const source={url:'https://node.example',nodeId:service.state.value.nodeId,address:service.courier.address};
   const rooms:GroupRooms[]=[[],[],[]], files=accounts.map(()=>new Map<string,Uint8Array>()),parts=accounts.map(()=>new Map<string,Uint8Array>());
+  const progress:{actor:number;hash:string;bytes:number;uploading:boolean}[]=[];
   let direct=true,authorOnline=true,corruptParts=false,interruptSelfAck=false;
   const states:CourierState[]=accounts.map(()=>emptyCourierState()),workers:CourierController[]=[],calls:{actor:number;path:string}[]=[];
   const groups=accounts.map((account,index)=>new GroupController({self:account.address,identity:account.identity,
@@ -72,8 +73,9 @@ async function fixture() {
       groups:{posts:file=>g.nodePosts(file),eligible:(ref,peer)=>g.canStoreOnNode(ref,peer),status:(ref,peer,value)=>g.recordNodeStatus(ref,peer,value),
         receive:(peer,frame,node)=>g.receiveNodePost(peer,frame,node),
         shared:{posts:()=>g.sharedNodePosts(),eligible:ref=>g.canStoreShared(ref),receive:(peer,job,node)=>g.receiveSharedNode(peer,job,node),
-          record:(ref,statuses,storage)=>g.recordSharedNodeState(ref,statuses,storage)},
-        files:{load:ref=>g.readFile(ref.group,ref.hash),receive:(peer,frame,node,offer)=>g.receiveNodeFile(peer,frame,node,offer),
+          record:(ref,statuses,storage)=>g.recordSharedNodeState(ref,statuses,storage),
+          progress:(ref,bytes)=>progress.push({actor:index,hash:ref.hash,bytes,uploading:true})},
+        files:{progress:(ref,bytes,uploading)=>progress.push({actor:index,hash:ref.hash,bytes,uploading}),load:ref=>g.readFile(ref.group,ref.hash),receive:(peer,frame,node,offer)=>g.receiveNodeFile(peer,frame,node,offer),
           allowed:(ref,peer,offer)=>!!g.nodeFileOffer(ref,peer,offer),accepted:()=>true,
           complete:(ref,peer,node,offer,bytes)=>g.completeNodeFile(ref,peer,node,offer,bytes)}},
       files:{load:async()=>null,offer:()=>{throw Error('private file not expected');},accepted:()=>false,complete:async()=>{throw Error('private file not expected');},progress:()=>{},
@@ -94,7 +96,7 @@ async function fixture() {
       expiresAt:now+86400000,keys:[],senderQueue:{...source,grant}},accounts[from].identity);
   }
   async function poll(c:CourierController){await c.poll();await c.settled();}
-  return {get service(){return service;},root,source,accounts,rooms,files,parts,states,groups,group,worker,api,calls,sourceFor,poll,
+  return {get service(){return service;},root,source,accounts,rooms,files,parts,states,groups,group,worker,api,calls,progress,sourceFor,poll,
     restartNode:async()=>{
       await service.close();
       service=await createNodeService({directory:root,hosts,origins:['http://localhost:5173'],adminToken:'a'.repeat(64),secretProtector,testHttp:true,localRouteScope:'internet'});
@@ -130,6 +132,11 @@ it('uploads text and two group files once to a real node, delivers to guests whi
     expect(f.calls.filter(c=>c.actor===0&&c.path==='/outbox/file/part').length).toBeGreaterThan(0);
     expect([...f.service.courier.groups.records.values()].find((r:any)=>r.seal.body.hash===firstHash)?.status).toBe('uploading');
     f.files[0].set(firstHash,firstBytes.slice());await f.poll(sender);
+    for(const [hash,bytes] of payloads){
+      const updates=f.progress.filter(p=>p.actor===0&&p.hash===hash&&p.uploading).map(p=>p.bytes);
+      expect(updates.some(n=>n>0&&n<bytes.length)).toBe(true);
+      expect(updates.at(-1)).toBe(bytes.length);
+    }
     const before=await f.api(0,'/outbox/status',{});
     expect(before.quota).toMatchObject({profileMessages:3,profileFiles:2,groupObjects:3,groupOwn:3,groupRelayed:0});
     await expect(sender.configure({...f.source,address:f.accounts[2].address},true)).rejects.toThrow('courier_change_pending');
@@ -148,7 +155,12 @@ it('uploads text and two group files once to a real node, delivers to guests whi
       f.states[index]=restoreCourierState(JSON.parse(JSON.stringify(f.states[index])));
       f.rooms[index]=restoreGroups(JSON.parse(JSON.stringify(f.rooms[index])));
       const resumed=f.worker(index);await f.poll(resumed);await f.poll(resumed);
-      for(const [hash,bytes]of payloads)expect(await f.groups[index].readFile(f.group,hash)).toEqual(bytes);
+      for(const [hash,bytes]of payloads){
+        expect(await f.groups[index].readFile(f.group,hash)).toEqual(bytes);
+        const updates=f.progress.filter(p=>p.actor===index&&p.hash===hash&&!p.uploading).map(p=>p.bytes);
+        expect(updates.some(n=>n>0&&n<bytes.length)).toBe(true);
+        expect(updates.at(-1)).toBe(bytes.length);
+      }
       expect(f.rooms[index][0].entries.some(e=>e.id===textId)).toBe(true);
       if(index===1)expect(f.service.courier.attachments.stats().files).toBe(2);
     }

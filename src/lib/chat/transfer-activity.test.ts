@@ -12,11 +12,11 @@ it('keeps incomplete file bytes visible after a receipt for its offer or caption
    expect(transferActivity([file({delivery,fileStatus:'sending',fileProgress:50})]).outgoing).toMatchObject({count:1,active:1,percent:50});
  expect(transferActivity([file({delivery:'delivered',fileStatus:'ready'})]).outgoing.count).toBe(0);
 });
-it('disappears after durable node/receiver confirmation, excludes unaccepted offers, and retains failures visibly',()=>{
+it('disappears after durable node/receiver confirmation, excludes unaccepted offers, and keeps interrupted transfers waiting',()=>{
   const result=transferActivity([file({delivery:'stored'}),file({fileStatus:'offered',fileProgress:100}),file({fileStatus:'ready'}),
     file({fileStatus:'canceled'}),file({fileStatus:'rejected'}),file({fileDeleted:true}),file({restoredFromBackup:true}),
     file({direction:'incoming',fileStatus:'offered'}),file({fileStatus:'failed'})]);
-  expect(result.outgoing).toMatchObject({count:2,failed:1,waiting:1,active:0});expect(result.incoming.count).toBe(0);
+  expect(result.outgoing).toMatchObject({count:2,failed:0,waiting:2,active:0});expect(result.incoming.count).toBe(0);
   expect(transferActivity([file({direction:'incoming',fileStatus:'receiving',fileProgress:100})]).incoming.count).toBe(1); // still verifying/saving
 });
 it('includes explicitly accepted waiting downloads and clamps invalid byte progress',()=>{

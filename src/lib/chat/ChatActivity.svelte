@@ -51,7 +51,7 @@
   .transfer-pane{display:flex;flex-wrap:wrap;gap:3px;align-items:center;min-width:0}.remind{font-size:10px;min-height:26px;padding:3px 6px}.reminder-note{font-size:11px;color:var(--muted);flex-basis:100%;overflow-wrap:anywhere}
   .chat-activity :global(.transfer-badges){margin:0;padding:0;min-height:28px;gap:3px}
   .chat-activity :global(.transfer-badge){font-size:11px;padding:2px 5px;min-height:28px}
-  .chat-activity :global(.meter){width:17px;height:17px}
+  .chat-activity :global(.transfer-ring){width:17px;height:17px}
   .activity-line{display:flex;align-items:center;gap:5px;min-width:0;max-width:100%;font-size:11px;line-height:18px;color:var(--muted);font-variant-numeric:tabular-nums}
   .signal{width:6px;height:6px;border-radius:50%;background:var(--muted);flex-shrink:0}
   .signal.success{background:var(--success)}.signal.warning{background:var(--warning)}.signal.danger{background:var(--danger)}

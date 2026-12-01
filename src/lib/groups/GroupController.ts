@@ -41,6 +41,7 @@ type GroupPort = {
   rooms(): GroupRooms;
   save(rooms: GroupRooms, file?: StagedGroupFile, forgetGroup?: string): Promise<void>;
   trackTransfer?(group: string, hash: string): () => void;
+  progress?(group: string, hash: string, bytes: number, uploading: boolean): void;
   files?: GroupFileStore;
   welcomeFailed?(group: string): void;
   transport: GroupTransport;

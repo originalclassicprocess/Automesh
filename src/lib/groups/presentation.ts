@@ -1,6 +1,7 @@
 import { messageStatus, type MessageStatus } from '$lib/chat/message-presentation';
 import type { ChatEntry } from '$lib/chat/session-chats';
 import { groupAudience, type GroupEntry, type GroupRoom } from './storage';
+import { transferPercent, type FileProgress } from '$lib/chat/transfer-progress';
 
 export type GroupDeliveryPhase = 'searching' | 'sending';
 
@@ -29,10 +30,24 @@ export function groupRecipients(room: GroupRoom, entry: GroupEntry, now=Date.now
   });
 }
 
+export function groupTransferEntry(room: GroupRoom, entry: GroupEntry, self: string, ready = false, progress?: FileProgress, activity?: GroupDeliveryPhase): ChatEntry {
+  const message = groupChatEntry(entry,self,ready);
+  if (!entry.file) return message;
+  if (entry.from === self) {
+    const peers=groupRecipients(room,entry);
+    return {...message,fileStatus:activity==='sending'?'sending':'offered',fileProgress:progress?.bytes,
+      nodeQueue:peers.some(peer=>peer.fileNode==='expired')?'expired':peers.some(peer=>peer.fileNode==='canceled')?'canceled':undefined,
+      delivery:peers.every(peer=>peer.received||peer.stored)?'stored':'queued'};
+  }
+  return {...message,fileProgress:progress?.bytes,fileAccepted:entry.fileRequested,
+    ...message.fileStatus!=='ready'&&progress?{fileStatus:'receiving' as const}:{}};
+}
+
 export function groupDelivery(room: GroupRoom, entry: GroupEntry, self: string, ready = false,
-  activity?: GroupDeliveryPhase, searching?: ReadonlySet<string>,now=Date.now()): { status:MessageStatus; count?: string } {
+  activity?: GroupDeliveryPhase, searching?: ReadonlySet<string>,now=Date.now(),progress?:FileProgress): { status:MessageStatus; count?: string } {
   const message = groupChatEntry(entry, self, ready);
-  if (entry.from !== self) return { status:messageStatus(message) };
+  if (entry.from !== self) return { status:messageStatus(progress && !progress.uploading && message.fileStatus !== 'ready'
+    ? {...message,fileStatus:'receiving',fileProgress:progress.bytes} : message) };
   const recipients = groupRecipients(room, entry,now);
   const total = recipients.length;
   const received = recipients.filter(peer => peer.received).length;
@@ -56,9 +71,9 @@ export function groupDelivery(room: GroupRoom, entry: GroupEntry, self: string, 
   if(recipients.some(peer=>(entry.file?peer.fileNode:peer.cardNode)==='canceled'))
     return result('×','Отменено вами','Нода подтвердила удаление общей копии. Уже полученные копии остаются у участников.','error');
   if (activity === 'sending')
-    return result('↑', 'Отправляем', 'Идёт передача. Оставьте приложение открытым до подтверждения.', 'waiting');
+    return result('↑', progress ? transferPercent(progress.bytes,progress.total) === 100 ? 'Подтверждаем сохранение' : `Отправляем ${transferPercent(progress.bytes,progress.total)}%` : 'Отправляем', 'Идёт передача. Процент показывает байты текущего маршрута; сохранение подтверждается отдельно. Оставьте приложение открытым до подтверждения.', 'waiting');
   if (activity === 'searching' || recipients.some(({ peer }) => room.members.includes(peer) && searching?.has(peer)))
     return result('◷', 'Ищем получателя', 'Ищем участника или ноду, которые смогут принять сообщение. Оставьте приложение открытым.', 'waiting');
-  return result('×', entry.file ? 'Файл не отправлен' : 'Не отправлено',
-    'Сообщение сохранено здесь. Сейчас полной копии нет у получателей или на ноде. Оставьте приложение открытым для следующей попытки.', 'error');
+  return result('◷', progress && progress.bytes > 0 ? transferPercent(progress.bytes,progress.total) === 100 ? 'Подтверждаем сохранение' : `Продолжим передачу ${transferPercent(progress.bytes,progress.total)}%` : 'Ожидаем подключения',
+    'Сообщение сохранено здесь. Подтверждения полной копии пока нет. Автоматически повторим при доступном подключении; оставьте приложение открытым.', 'waiting');
 }
