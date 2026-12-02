@@ -8,6 +8,7 @@ import { WebCryptoIdentity } from '$lib/identity/webcrypto';
 import { GroupController } from './GroupController';
 import { restoreGroups, type GroupRooms } from './storage';
 import { groupDelivery } from './presentation';
+import { pruneGroupDeliveries } from './local-delivery-cleanup';
 import { CourierController } from '$lib/node/courier-controller';
 import { emptyCourierState, restoreCourierState, type CourierState } from '$lib/node/courier-state';
 import { emptySessionChats } from '$lib/chat/session-chats';
@@ -39,7 +40,7 @@ async function fixture() {
   const source={url:'https://node.example',nodeId:service.state.value.nodeId,address:service.courier.address};
   const rooms:GroupRooms[]=[[],[],[]], files=accounts.map(()=>new Map<string,Uint8Array>()),parts=accounts.map(()=>new Map<string,Uint8Array>());
   const progress:{actor:number;hash:string;bytes:number;uploading:boolean}[]=[];
-  let direct=true,authorOnline=true,corruptParts=false,interruptSelfAck=false;
+  let direct=true,authorOnline=true,corruptParts=false,interruptSelfAck=false,interruptCancel=false;
   const states:CourierState[]=accounts.map(()=>emptyCourierState()),workers:CourierController[]=[],calls:{actor:number;path:string}[]=[];
   const groups=accounts.map((account,index)=>new GroupController({self:account.address,identity:account.identity,
     active:()=>index!==0||authorOnline,contact:()=>true,allowed:()=>true,rooms:()=>rooms[index],nodeEnabled:()=>true,
@@ -60,6 +61,7 @@ async function fixture() {
       signature:Buffer.from(await a.identity.sign(nodeProofBytes(challenge.nodeId,a.address,challenge.challenge,'POST',path,digest))).toString('hex')};
     const response=await fetch(url+path,{method:'POST',headers:{'Content-Type':'application/json','X-Automesh-Proof':Buffer.from(JSON.stringify(proof)).toString('base64url')},body:raw});
     const result=await response.json();if(!response.ok)throw Object.assign(Error(result.error),{limit:result.limit});
+    if(interruptCancel&&index===0&&path==='/outbox/group/cancel'){interruptCancel=false;throw Error('simulated_disconnect_after_cancel');}
     if(interrupt)throw Error('simulated_disconnect_after_node_commit');
     if(corruptParts&&index===1&&path==='/group-inbox/parts'&&result.parts?.length){
       const bytes=Buffer.from(result.parts[0].cipher,'base64url');bytes[0]^=1;result.parts[0].cipher=bytes.toString('base64url');
@@ -72,7 +74,7 @@ async function fixture() {
       persist:async()=>true,receive:()=>{throw Error('private traffic not expected');},delivery:()=>{},publish:async()=>{},error:()=>{},
       groups:{posts:file=>g.nodePosts(file),eligible:(ref,peer)=>g.canStoreOnNode(ref,peer),status:(ref,peer,value)=>g.recordNodeStatus(ref,peer,value),
         receive:(peer,frame,node)=>g.receiveNodePost(peer,frame,node),
-        shared:{posts:()=>g.sharedNodePosts(),eligible:ref=>g.canStoreShared(ref),receive:(peer,job,node)=>g.receiveSharedNode(peer,job,node),
+        shared:{posts:includeStopped=>g.sharedNodePosts(includeStopped),eligible:ref=>g.canStoreShared(ref),receive:(peer,job,node)=>g.receiveSharedNode(peer,job,node),
           record:(ref,statuses,storage)=>g.recordSharedNodeState(ref,statuses,storage),
           progress:(ref,bytes)=>progress.push({actor:index,hash:ref.hash,bytes,uploading:true})},
         files:{progress:(ref,bytes,uploading)=>progress.push({actor:index,hash:ref.hash,bytes,uploading}),load:ref=>g.readFile(ref.group,ref.hash),receive:(peer,frame,node,offer)=>g.receiveNodeFile(peer,frame,node,offer),
@@ -105,6 +107,7 @@ async function fixture() {
       expect(service.state.value.nodeId).toBe(source.nodeId);expect(service.courier.address).toBe(source.address);
     },
     corrupt:(enabled:boolean)=>{corruptParts=enabled;},interruptSelfReceipt:()=>{interruptSelfAck=true;},
+    interruptCancellation:()=>{interruptCancel=true;},
     disconnect:()=>{direct=false;},offline:()=>{direct=false;authorOnline=false;},online:()=>{authorOnline=true;},
     close:async()=>{workers.forEach(c=>c.stop());await Promise.all(workers.map(c=>c.settled()));groups.forEach(g=>g.close());
       await service.close();accounts.forEach(a=>a.identity.dispose());await rm(root,{recursive:true,force:true});},
@@ -171,6 +174,55 @@ it('uploads text and two group files once to a real node, delivers to guests whi
     await f.poll(f.worker(0));
     expect(f.states[0].sharedQueue?.pending).toHaveLength(0);
     for(const entry of f.rooms[0][0].entries)expect(groupDelivery(f.rooms[0][0],entry,f.accounts[0].address).status.label).toBe('Получено всеми');
+  }finally{await f.close();}
+},60000);
+
+it('reconciles an interrupted cancellation after restart without uploading the remaining file parts',async()=>{
+  const f=await fixture();
+  try{
+    f.disconnect();const bytes=new Uint8Array(32768*10+42).fill(17);
+    const id=await f.groups[0].send(f.group,'Cancel partial',undefined,{bytes,name:'partial.bin',mime:'application/octet-stream'});
+    const hash=f.rooms[0][0].entries.find(e=>e.id===id)!.hash;
+    await new Promise(resolve=>setTimeout(resolve,2100));f.states[0]={...f.states[0],node:f.source,enabled:true};
+    const sender=f.worker(0);await f.poll(sender);
+    expect(f.service.courier.groups.records.values().next().value.status).toBe('uploading');
+    await f.groups[0].setTransfersStopped(f.group,[id],true);f.interruptCancellation();
+    await expect(sender.cancelGroup({group:f.group,hash,shared:true,file:true})).rejects.toThrow('simulated_disconnect_after_cancel');
+    expect(f.states[0].sharedQueue?.pending[0].canceling).toBe(true);
+    await f.groups[0].hideMessages(f.group,[id]);
+    f.states[0]=pruneGroupDeliveries(f.states[0],{group:f.group,hashes:[hash]});
+    expect(f.states[0].sharedQueue?.pending[0].manifest).toBeUndefined();sender.stop();
+    const count=f.calls.filter(c=>c.path==='/outbox/file/part').length;
+    f.states[0]=restoreCourierState(JSON.parse(JSON.stringify(f.states[0])));f.rooms[0]=restoreGroups(JSON.parse(JSON.stringify(f.rooms[0])));
+    await f.poll(f.worker(0));
+    expect(f.states[0].sharedQueue?.pending).toHaveLength(0);
+    expect(f.calls.filter(c=>c.path==='/outbox/file/part')).toHaveLength(count);
+    expect(f.service.courier.attachments.stats().files).toBe(0);
+    expect(f.service.courier.groups.stats().reservedMessages).toBe(0);
+    expect(groupDelivery(f.rooms[0][0],f.rooms[0][0].entries.find(e=>e.id===id)!,f.accounts[0].address).status.tone).toBe('neutral');
+  }finally{await f.close();}
+},60000);
+
+it('cancels a node copy recovered from group history, preserves an earlier recipient ACK and denies cancellation by another member',async()=>{
+  const f=await fixture();
+  try{
+    f.disconnect();const id=await f.groups[0].send(f.group,'One recipient already received');
+    const hash=f.rooms[0][0].entries.find(e=>e.id===id)!.hash;
+    await new Promise(resolve=>setTimeout(resolve,2100));f.states[0]={...f.states[0],node:f.source,enabled:true};
+    const sender=f.worker(0);await f.poll(sender);await f.sourceFor(1);await f.poll(f.worker(1));await f.poll(sender);
+    const record=f.service.courier.groups.records.values().next().value;
+    expect(Object.keys(record.receipts)).toContain(f.accounts[1].address);
+    await expect(f.api(2,'/outbox/group/cancel',{id:record.id})).rejects.toThrow();
+    expect(record.status).toBe('stored');
+    // A restored history may have custody metadata but no client outbox index.
+    f.states[0].sharedQueue={pending:[],known:{}};
+    await f.groups[0].setTransfersStopped(f.group,[id],true);await sender.cancelGroup({group:f.group,hash,shared:true});
+    const entry=f.rooms[0][0].entries.find(e=>e.id===id)!;
+    expect(entry.nodeStatus?.[f.accounts[1].address]).toBe('delivered');
+    expect(entry.nodeStatus?.[f.accounts[2].address]).toBe('canceled');
+    expect(f.rooms[1][0].entries.find(e=>e.id===id)?.text).toBe('One recipient already received');
+    expect(groupDelivery(f.rooms[0][0],entry,f.accounts[0].address)).toMatchObject({status:{tone:'success',label:'Получено'},count:'1/2'});
+    expect(f.service.courier.groups.stats().reservedMessages).toBe(0);
   }finally{await f.close();}
 },60000);
 

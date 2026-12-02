@@ -24,11 +24,11 @@ export type NodeQueueChat = { peer:string; name:string; groups:NodeQueueGroups; 
 export function groupQueueChats(rooms: readonly GroupRoom[], state: CourierState, self: string,
   phase: (group: string, hash: string) => GroupDeliveryPhase | undefined,
   storedIds?: ReadonlySet<string>): NodeQueueChat[] {
-  const queued = new Map<string, { stored:number; expiresAt:number }>();
+  const queued = new Map<string, { stored:number; expiresAt:number;canceling?:boolean }>();
   for(const pending of state.sharedQueue?.pending??[]) {
     if(pending.batch.from!==self||pending.batch.courier!==state.node?.address||pending.custodian&&pending.custodian!==self)continue;
     const stored=storedIds?.has(pending.batch.id.replaceAll('-',''))??pending.stored===true;
-    queued.set(pending.ref.group+':'+pending.ref.hash,{stored:stored?1:0,expiresAt:pending.batch.expiresAt});
+    queued.set(pending.ref.group+':'+pending.ref.hash,{stored:stored?1:0,expiresAt:pending.batch.expiresAt,canceling:pending.canceling});
   }
   for (const { body } of state.pending) {
     const ref = state.groupJobs?.[body.id];
@@ -42,6 +42,7 @@ export function groupQueueChats(rooms: readonly GroupRoom[], state: CourierState
     const key = room.id + ':' + entry.hash;
     const item = queued.get(key) ?? { stored:0, expiresAt:body.expiresAt };
     if (stored) item.stored++;
+    if(state.canceling?.includes(body.id))item.canceling=true;
     item.expiresAt = Math.min(item.expiresAt, body.expiresAt);
     queued.set(key, item);
   }
@@ -55,19 +56,19 @@ export function groupQueueChats(rooms: readonly GroupRoom[], state: CourierState
       const original = entry.action ? (entry.action.targetId ? originals.get(entry.action.targetId) : undefined) : entry;
       const target = original && !original.hidden ? applyGroupEdit(original, edits) : undefined;
       const message = groupChatEntry(target ?? { ...entry, text:'',file:undefined }, self);
-      const category = item.stored ? 'waiting' : phase(room.id, entry.hash) === 'sending' ? 'transmitting' : 'retrying';
+      const category = item.canceling||phase(room.id,entry.hash)==='canceling' ? 'canceling' : item.stored ? 'waiting' : phase(room.id, entry.hash) === 'sending' ? 'transmitting' : 'retrying';
       groups[category].push({ ...message, id:entry.id, groupJob:{
         target:target?.id, relay:entry.from !== self, envelopes:item.stored, expiresAt:item.expiresAt,
       } });
     }
-    if (!groups.waiting.length && !groups.transmitting.length && !groups.retrying.length) return [];
+    if (!groups.waiting.length && !groups.transmitting.length && !groups.retrying.length && !groups.canceling.length) return [];
     return [{ peer:room.id, name:room.title, groups, group:true as const }];
   });
 }
 
 export function knownQueueEnvelopes(chats: readonly NodeQueueChat[]) {
   return chats.reduce((sum, chat) => sum + chat.groups.waiting.reduce((count, item) =>
-    count + (item.groupJob?.envelopes ?? 1), 0), 0);
+    count + (item.groupJob?.envelopes ?? 1), 0)+chat.groups.canceling.reduce((count,item)=>count+(item.groupJob?.envelopes??(item.delivery==='stored'?1:0)),0), 0);
 }
 
 // A local/direct outbox is not node activity. Count only node jobs or explicit

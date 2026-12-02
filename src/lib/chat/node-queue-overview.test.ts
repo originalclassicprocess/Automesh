@@ -8,6 +8,16 @@ import { emptyCourierState, type CourierState } from '$lib/node/courier-state';
 import { COURIER_PROTOCOL } from '$lib/node/courier-protocol';
 
 const message=(id:string,extra:Partial<ChatEntry>={}):ChatEntry=>({id,from:'me',text:'Private message',direction:'outgoing',timestamp:1,delivery:'queued',...extra});
+it('shows a stored group cancellation as waiting for confirmation without losing its known node slot',()=>{
+  const entry:GroupEntry={id:crypto.randomUUID(),from:'self',text:'Text',hash:'a'.repeat(64),packet:'opaque',sentAt:Date.now(),transferStopped:true};
+  const room:GroupRoom={id:crypto.randomUUID(),title:'G',owner:'self',members:['self','peer'],keys:{},entries:[entry]};
+  const state={...emptyCourierState(),node:{address:'node',nodeId:'node-id',url:'https://node.example'},sharedQueue:{known:{},pending:[{
+    batch:{from:'self',courier:'node',id:crypto.randomUUID(),expiresAt:Date.now()+60000},ref:{group:room.id,hash:entry.hash,shared:true},stored:true,canceling:true,custodian:'self',
+  }]}} as CourierState;
+  const chats=groupQueueChats([room],state,'self',()=>undefined);
+  expect(nodeInteractionCounts(chats)).toMatchObject({canceling:1,waiting:0,transmitting:0});
+  expect(knownQueueEnvelopes(chats)).toBe(1);
+});
 it('counts node interaction, excluding ordinary direct and local storage activity',()=>{
   const groups=nodeInteractionGroups([
     message('direct'),message('direct-error',{deliveryIssue:'direct_receipt_timeout'}),message('disk',{deliveryIssue:'local_storage'}),

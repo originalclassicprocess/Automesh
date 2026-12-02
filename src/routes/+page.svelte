@@ -41,6 +41,8 @@ import { installFileDrop } from '$lib/chat/file-drop';
 import { autoSizeComposer } from '$lib/chat/composer-size';
 import ComposerEmojiToggle from '$lib/chat/ComposerEmojiToggle.svelte';
 import { groupChatEntry, type GroupDeliveryPhase } from '$lib/groups/presentation';
+import { groupMessageControls } from '$lib/groups/message-controls';
+import { pruneGroupDeliveries } from '$lib/groups/local-delivery-cleanup';
 import type { FileProgress } from '$lib/chat/transfer-progress';
 import { ComposerInput } from '$lib/chat/composer-input';
 import { otherUnreadCount } from '$lib/chat/chat-header';
@@ -4307,7 +4309,7 @@ const storedQueueIds=$derived(remoteQueue?.storedIds?new Set(remoteQueue.storedI
 const queueChats=$derived([...sessionChats.order.filter(peer=>!!sessionChats.byPeer[peer]).map(peer=>({
   peer,name:contactName(peer),groups:nodeInteractionGroups(sessionChats.byPeer[peer].messages,
     new Set(courierState.pending.filter(j=>j.body.to===peer).map(j=>j.body.id)),storedQueueIds)
-})), ...groupQueueChats(groupRooms,courierState,address,(group, hash) => groupDeliveryPhases.get(groupFileStorageId(group,hash)),storedQueueIds)]);
+})), ...groupQueueChats(groupRooms,courierState,address,currentGroupDeliveryPhase,storedQueueIds)]);
 const queueTotals=$derived(nodeInteractionCounts(queueChats));
 const quotaAlert=$derived(remoteQueue?.quota&&queueQuotaFull(remoteQueue.quota)?{count:messageQuotaFull(remoteQueue.quota)?remoteQueue.quota.profileMessages??0:remoteQueue.quota.profileFiles,label:queueQuotaLabel(remoteQueue.quota)}:undefined);
 const headerQueue=$derived({quota:quotaAlert,unknown:!!courierState.node&&!remoteQueue,stored:remoteQueue?.messages??queueTotals.waiting,transmitting:queueTotals.transmitting,
@@ -5419,8 +5421,9 @@ async function initializeChat() {
     if (phase) groupWork.set(id, { key, phase });
     else if (!groupWork.delete(id)) return;
     const phases = new Map<string, GroupDeliveryPhase>();
+    const priority={searching:0,sending:1,canceling:2};
     for (const work of groupWork.values())
-      if (phases.get(work.key) !== 'sending') phases.set(work.key, work.phase);
+      if (!phases.has(work.key)||priority[phases.get(work.key)!]<priority[work.phase]) phases.set(work.key, work.phase);
     groupDeliveryPhases = phases;
   }
   const groups = new GroupController({
@@ -5453,12 +5456,13 @@ async function initializeChat() {
         if (!key || !groupActive()) throw new Error('group_inactive');
         await historyWrites.enqueue(async () => {
           requireStorageEpoch(epoch);
-          if (!groupActive()) throw new Error('group_inactive');
+          const entry=groupRooms.find(room=>room.id===group)?.entries.find(entry=>entry.hash===hash);
+          if (!groupActive() || !entry || entry.hidden || entry.transferStopped) throw new Error('group_file_unavailable');
           await saveLocalFileData(key, groupAccount, groupFileStorageId(group, hash), bytes);
         });
       },
     },
-    save: async (rooms, file, forgetGroup) => {
+    save: async (rooms, file, forgetGroup, removeFiles) => {
       const key = chatStoreKey, epoch = storageEpoch();
       if (!key || !groupActive()) throw new Error('group_inactive');
       await historyWrites.enqueue(async () => {
@@ -5466,27 +5470,31 @@ async function initializeChat() {
         if (!groupActive()) throw new Error('group_inactive');
         const removedFiles = forgetGroup ? (await inspectChatStorage(groupAccount)).files
           .map(file => file.id).filter(id => id.startsWith(groupFileStorageId(forgetGroup,''))) : [];
+        if(removeFiles)removedFiles.push(...removeFiles.hashes.map(hash=>groupFileStorageId(removeFiles.group,hash)));
         if (!groupActive()) throw new Error('group_inactive');
         const snapshot = { ...chatSnapshot(), experimentalGroups:rooms };
         const nextPreferences = forgetGroup ? {
           ...chatListPreferences, pinned:chatListPreferences.pinned.filter(key => key !== chatListKey('group',forgetGroup)),
         } : undefined;
+        const droppedFiles=snapshot.courierState?.incomingFiles.filter(file=>forgetGroup ? file.group?.group===forgetGroup :
+          !!removeFiles&&file.group?.group===removeFiles.group&&removeFiles.hashes.includes(file.group.hash))??[];
+        for(const incoming of droppedFiles)for(let i=0;i<incoming.manifest.attachment.chunks;i++)
+          removedFiles.push(fileTransferKey(incoming.job.body.from,`${incoming.job.body.id}:courier:${i}`));
+        if(snapshot.courierState&&(forgetGroup||removeFiles))snapshot.courierState.incomingFiles=snapshot.courierState.incomingFiles.filter(file=>!droppedFiles.includes(file));
+        if(snapshot.courierState&&(forgetGroup||removeFiles))snapshot.courierState=pruneGroupDeliveries(snapshot.courierState,removeFiles??{group:forgetGroup!});
         if (forgetGroup) {
           snapshot.chatList = normalizeChatListPreferences(nextPreferences);
-          if (snapshot.courierState) {
-            const dropped = snapshot.courierState.incomingFiles.filter(file => file.group?.group === forgetGroup);
-            for (const incoming of dropped) for (let i = 0; i < incoming.manifest.attachment.chunks; i++) {
-              const {from,id} = incoming.job.body;
-              removedFiles.push(fileTransferKey(from,`${id}:courier:${i}`));
-            }
-            snapshot.courierState.incomingFiles = snapshot.courierState.incomingFiles.filter(file => file.group?.group !== forgetGroup);
-          }
         }
         if (file) await saveLocalSessionData(key, groupAccount, snapshot, new Map([[groupFileStorageId(file.group, file.hash), file.bytes]]));
-        else if (forgetGroup) await saveChatDataWithFileDeletion(key, groupAccount, snapshot, removedFiles);
+        else if (forgetGroup || removeFiles) await saveChatDataWithFileDeletion(key, groupAccount, snapshot, removedFiles);
         else await saveLocalChatData(key, groupAccount, snapshot);
         if (generation === authGeneration && address === groupAccount) {
           groupRooms = rooms;
+          if(removeFiles||forgetGroup)courierState=pruneGroupDeliveries(courierState,removeFiles??{group:forgetGroup!});
+          if(removeFiles){
+            for(const id of removedFiles){sessionFiles.get(id)?.fill(0);sessionFiles.delete(id);}
+            const progress=new Map(groupFileProgress);for(const hash of removeFiles.hashes)progress.delete(groupFileStorageId(removeFiles.group,hash));groupFileProgress=progress;
+          }
           if (forgetGroup && nextPreferences) {
             chatListPreferences = nextPreferences;
             courierState = { ...courierState, incomingFiles:courierState.incomingFiles.filter(file => file.group?.group !== forgetGroup) };
@@ -5510,7 +5518,7 @@ async function initializeChat() {
     for (const [key, until] of groupRetry) if (until <= now) groupRetry.delete(key);
     const rooms = [...groupRooms].sort((a,b) => Number(b.id === selectedGroupId) - Number(a.id === selectedGroupId));
     const pending = rooms.flatMap(room => !room.mls || !groupVisible(room) || !room.members.some(peer => nextChat.isDirectReady(peer))
-      ? [] : [...room.entries].reverse().filter(entry => entry.from !== groupAccount && entry.file && !entry.hidden &&
+      ? [] : [...room.entries].reverse().filter(entry => entry.from !== groupAccount && entry.file && !entry.hidden && !entry.transferStopped &&
         !entry.fileReady && !entry.fileNode && (entry.fileRequested || autoReceiveFilesEnabled))
         .map(entry => ({ group:room.id, entry, key:groupFileStorageId(room.id,entry.hash) })));
     const selected = pending.find(({entry,key,group}) => !groupRetry.has(key) &&
@@ -5608,11 +5616,12 @@ async function initializeChat() {
     nextChat.onOfflineBundle((peer, value) => worker.accept(peer, value));
     const courier = new CourierController({ address, identity, lanOnly: () => networkSettings.internetEnabled === false,
       groups:{
-        shared:{posts:()=>groups.sharedNodePosts(),eligible:ref=>groups.canStoreShared(ref),
+        shared:{posts:includeStopped=>groups.sharedNodePosts(includeStopped),eligible:ref=>groups.canStoreShared(ref),
           receive:(peer,job,node)=>groups.receiveSharedNode(peer,job,node),
           record:(ref,statuses,storage)=>groups.recordSharedNodeState(ref,statuses,storage),
           activity:(ref,active)=>setGroupWork('shared:'+ref.hash,groupFileStorageId(ref.group,ref.hash),active?'sending':undefined),
-          progress:(ref,bytes)=>updateGroupProgress(ref.group,ref.hash,bytes,true)},
+          progress:(ref,bytes)=>updateGroupProgress(ref.group,ref.hash,bytes,true),
+          canceling:(ref,active)=>setGroupWork('cancel:'+ref.hash,groupFileStorageId(ref.group,ref.hash),active?'canceling':undefined)},
         posts:file => groups.nodePosts(file), eligible:(ref, peer) => groups.canStoreOnNode(ref, peer),
         release:(ref, peer) => groups.canReleaseNodeCopy(ref, peer),
         searching:(post, active) => setGroupWork('reserve:' + post.id, groupFileStorageId(post.group, post.hash), active ? 'searching' : undefined),
@@ -6110,6 +6119,46 @@ async function updateGroupMessage(group: string, request: GroupActionRequest) {
   courierDelivery?.wake();
 }
 
+async function stopGroupMessages(group:string,ids:string[]):Promise<void> {
+  const controller=groupController,courier=courierDelivery,room=groupRooms.find(room=>room.id===group);
+  if(!controller||!room||navigationBusy())throw Error('group_inactive');
+  const entries=room.entries.filter(entry=>ids.includes(entry.id)&&groupMessageControls(room,entry,address).stop);
+  await controller.setTransfersStopped(group,entries.map(entry=>entry.id),true);
+  const progress=new Map(groupFileProgress);for(const entry of entries)progress.delete(groupFileStorageId(group,entry.hash));groupFileProgress=progress;
+  for(const entry of entries)if(entry.from===address){
+    if(controller!==groupController)throw Error('group_inactive');
+    // The durable cancel request remains queued across temporary node failure.
+    await courier?.cancelGroup({group,hash:entry.hash,shared:true,...entry.file?{file:true as const}:{}}).catch(()=>courier.wake());
+  }
+}
+function currentGroupDeliveryPhase(group:string,hash:string):GroupDeliveryPhase|undefined {
+  if(courierState.sharedQueue?.pending.some(p=>p.canceling&&p.ref.group===group&&p.ref.hash===hash)||
+    courierState.canceling?.some(id=>courierState.groupJobs?.[id]?.group===group&&courierState.groupJobs[id].hash===hash))return 'canceling';
+  return groupDeliveryPhases.get(groupFileStorageId(group,hash));
+}
+async function retryGroupMessages(group:string,ids:string[]):Promise<void> {
+  const controller=groupController;
+  if(!controller||navigationBusy())throw Error('group_inactive');
+  for(const id of ids){
+    const room=groupRooms.find(room=>room.id===group),entry=room?.entries.find(entry=>entry.id===id&&!entry.hidden);
+    if(!room||!entry||controller!==groupController)throw Error('group_inactive');
+    if(courierState.sharedQueue?.pending.some(p=>p.ref.group===group&&p.ref.hash===entry.hash&&p.canceling))throw Error('group_cancel_pending');
+    if(entry.from===address&&groupMessageControls(room,entry,address).terminal){
+      await controller.setTransfersStopped(group,[id],true);
+      const bytes=entry.file?await controller.readFile(group,entry.hash):undefined;
+      try{
+        if(entry.file&&!bytes)throw Error('group_file_unavailable');
+        if(controller!==groupController)throw Error('group_inactive');
+        await controller.send(group,entry.text,room.entries.some(value=>value.id===entry.replyTo&&!value.hidden)?entry.replyTo:undefined,
+          entry.file&&bytes?{bytes,name:entry.file.name,mime:entry.file.mime,details:entry.file.details}:undefined,entry.mentions,entry.forwarded);
+      }finally{bytes?.fill(0);}
+    }else{
+      await controller.setTransfersStopped(group,[id],false);
+      if(entry.from!==address&&entry.file)void obtainGroupFile(group,entry.hash,false,true).catch(()=>{});
+    }
+  }
+  wakeGroupConnections(group);courierDelivery?.wake();
+}
 function reserveAutomaticGroupFile(key: string, size: number): boolean {
   if (!autoReceiveFilesEnabled) return false;
   if (automaticFileIds.has(key)) return true;
@@ -6122,7 +6171,7 @@ function reserveAutomaticGroupFile(key: string, size: number): boolean {
 async function obtainGroupFile(group: string, hash: string, automatic: boolean, background = false): Promise<Uint8Array | null> {
   const controller = groupController;
   const room = background ? groupRooms.find(room => room.id === group && groupVisible(room)) : activeGroup?.id === group ? activeGroup : undefined;
-  const entry = room?.entries.find(item => item.hash === hash && !item.hidden);
+  const entry = room?.entries.find(item => item.hash === hash && !item.hidden && !item.transferStopped);
   if (!controller || !entry?.file || navigationBusy()) return null;
   const key = groupFileStorageId(group, hash);
   const reserve = automatic && !automaticFileIds.has(key);
@@ -7498,7 +7547,7 @@ async function changePassword(): Promise<void> {
           {@const groupId = activeGroup.id}
           <GroupChat bind:this={groupChat} room={activeGroup} self={address} name={peer => groupContactName(activeGroup!, peer)} photo={contactPhoto}
             connected={connectedGroupPeers} blocked={navigationBusy()} welcomeFailed={groupWelcomeErrors.has(groupId)}
-            searching={groupSearchPeers} deliveryPhase={hash => groupDeliveryPhases.get(groupFileStorageId(groupId, hash))}
+            searching={groupSearchPeers} deliveryPhase={hash => currentGroupDeliveryPhase(groupId,hash)}
             fileProgress={hash => groupFileProgress.get(groupFileStorageId(groupId, hash))}
             contacts={newChatContacts}
             invite={async peer => {
@@ -7530,6 +7579,7 @@ async function changePassword(): Promise<void> {
             forward={entries => openGroupForward(activeGroup!, entries)}
             forwardDone={groupForwardDone}
             hide={ids => groupController?.hideMessages(groupId, ids) ?? Promise.reject(new Error('group_inactive'))}
+            stop={ids=>stopGroupMessages(groupId,ids)} retry={ids=>retryGroupMessages(groupId,ids)}
             sync={() => wakeGroupConnections(groupId)} direct={() => openConnectionSection('direct')} back={showChatList} />
         {/key}
       {:else if localAgentOpen}

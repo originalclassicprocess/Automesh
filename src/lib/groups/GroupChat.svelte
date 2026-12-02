@@ -36,11 +36,12 @@
   import { applyGroupEdit, groupCanAddress, groupCanEdit, groupEdits, groupPins, groupReactions, type GroupActionRequest } from './actions';
   import { groupChronology, groupEntryUnread, type GroupComposerDraft, type GroupEntry, type GroupRoom } from './storage';
   import { groupChatEntry, groupDelivery, groupRecipients, groupTransferEntry, type GroupDeliveryPhase } from './presentation';
+  import { groupMessageControls } from './message-controls';
   import { editGroupMentions, groupMentionParts, mentionQuery, moveGroupMentions, type GroupMention, type MentionEdit } from './mentions';
 
   let { room, self, name, photo, connected, searching, deliveryPhase, fileProgress = () => undefined, blocked, welcomeFailed, contacts, invite, exclude, leave, trackReads, markRead, scroll, jump, accept, send,
     library, loadSticker, manageStickers, sendSticker, autoplay, loadAttachment, obtainAttachment, saveAttachment, previewPack, openPack, saveMedia,
-    canRequestPack, requestPack, canMention, openProfile, forward, forwardDone, hide, update, saveDraft, sync, direct, back }: {
+    canRequestPack, requestPack, canMention, openProfile, forward, forwardDone, hide, stop, retry, update, saveDraft, sync, direct, back }: {
     room: GroupRoom; self: string; name(peer: string): string; photo(peer: string): string;
     connected: ReadonlySet<string>; blocked: boolean; welcomeFailed: boolean;
     searching: ReadonlySet<string>; deliveryPhase(hash: string): GroupDeliveryPhase | undefined;
@@ -64,6 +65,7 @@
     forward(entries: GroupEntry[]): void;
     forwardDone: number;
     hide(ids: string[]): Promise<void>;
+    stop?(ids:string[]):Promise<void>;retry?(ids:string[]):Promise<void>;
     update(request: GroupActionRequest): Promise<void>;
     saveDraft(value: GroupComposerDraft): Promise<void>;
   } = $props();
@@ -96,6 +98,9 @@
   function showDelivery(id: string, view: 'status' | 'route') { routeId = id; routeView = view; }
   let messageTools = $state<{ id:string; view:'menu' | 'status' | 'route' | 'share' } | null>(null), galleryId = $state('');
   let selecting = $state(false), selected = $state<string[]>([]), confirmingHide = $state<string[]>([]);
+  let confirmingStop=$state<string[]>([]);
+  const stopEntries=$derived(room.entries.filter(entry=>confirmingStop.includes(entry.id)&&!entry.hidden));
+  const controls=(entry:GroupEntry)=>groupMessageControls(room,entry,self,readyFile(entry),deliveryPhase(entry.hash));
   let selectionError = $state('');
   let galleryUrl = $state(''), galleryFailed = $state(false);
   let localFiles = $state(new Set<string>());
@@ -609,7 +614,12 @@
       onToggleAll={() => selected = selectionSummary(timeline, selected).all ? [] : selectEveryMessage(timeline)}
       onCopy={() => void copySelection()} onForward={() => forwardEntries(selectedEntries)}
       canForward={selectedEntries.every(canUseFile)} onDownload={downloadSelection}
-      downloadCount={selectedEntries.filter(canUseFile).length} onHide={() => confirmingHide = selectedEntries.map(entry => entry.id)} />
+      downloadCount={selectedEntries.filter(canUseFile).length} onDelete={() => confirmingHide = selectedEntries.map(entry => entry.id)}
+      onRetry={retry?()=>void act(async()=>{await retry!(selectedEntries.filter(entry=>controls(entry).retry).map(entry=>entry.id));exitSelection();}):undefined}
+      retryCount={selectedEntries.filter(entry=>controls(entry).retry).length}
+      onCancel={stop?()=>confirmingStop=selectedEntries.filter(entry=>controls(entry).stop).map(entry=>entry.id):undefined}
+      retryLabel={$i18n.text('Повторить')} cancelLabel={$i18n.text('Остановить передачу')}
+      cancelCount={selectedEntries.filter(entry=>controls(entry).stop).length} />
   </div>
 {/if}
 {#if selectionError}<small role="alert">{$i18n.system(selectionError)}</small>{/if}
@@ -676,7 +686,9 @@
                 onReact={addressable && canCompose ? emoji => react(message.id, emoji) : undefined}
                 onOpen={view => messageTools = {id:message.id,view}} onClose={() => messageTools = null}
                 onReply={() => startReply(message)} onForward={() => forwardEntries([message])} onSelect={() => beginSelection(message)}
-                onDownload={() => void downloadAttachment(message)} onHide={() => confirmingHide = [message.id]} onCopy={() => void copyText(message)}
+                onDownload={() => void downloadAttachment(message)} onDelete={() => confirmingHide = [message.id]} onCopy={() => void copyText(message)}
+                onPause={stop&&controls(message).stop?()=>confirmingStop=[message.id]:undefined}
+                onRetry={retry&&controls(message).retry?()=>void act(async()=>{await retry!([message.id]);}):undefined}
                 onRoute={() => showDelivery(message.id, 'route')} onStatus={() => showDelivery(message.id, 'status')}
                 loadShareFile={() => loadShareFile(message)} />
               {#if copied === message.id}<span class="copy-feedback" role="status">{$i18n.text('Текст скопирован.')}</span>{/if}
@@ -828,11 +840,27 @@
 {/if}
 
 {#if confirmingHide.length}
-  <CompactDialog title={$i18n.text('Скрыть у меня')} onClose={() => { if (!busy) confirmingHide = []; }}>
-    <p>{$i18n.text('Сообщения будут скрыты в вашей переписке. Другие участники сохранят свои копии.')}</p>
+  <CompactDialog title={$i18n.text('Удалить у меня')} onClose={() => { if (!busy) confirmingHide = []; }}>
+    <p>{$i18n.text('Сообщения и их локальные файлы будут удалены на этом устройстве. Копии других участников сохранятся.')}</p>
     <button type="button" disabled={busy || blocked} onclick={() => void act(async () => {
       await hide(confirmingHide); confirmingHide = []; exitSelection();
-    })}>{$i18n.text('Скрыть у меня')}</button>
+    })}>{$i18n.text('Удалить у меня')}</button>
+  </CompactDialog>
+{/if}
+
+{#if confirmingStop.length}
+  <CompactDialog title={$i18n.text('Остановить передачу')} onClose={()=>{if(!busy)confirmingStop=[];}}>
+    <p>{$i18n.text('Остановим передачу на этом устройстве и запросим отмену вашей копии на ноде. Уже полученные копии у участников и других нод останутся; они могут продолжать доставляться.')}</p>
+    {#each stopEntries as entry (entry.id)}
+      {@const state=controls(entry)}
+      <p class="cancel-summary"><strong>{entry.file?.name||entry.text.slice(0,100)}</strong><br/>
+        {$i18n.text('Уже получили')} {state.received}/{state.total} · {$i18n.text('На ноде')} {state.stored}/{state.total}
+      </p>
+    {/each}
+    {#if stopEntries.length&&stopEntries.every(entry=>controls(entry).total>0&&controls(entry).received===controls(entry).total)}
+      <p>{$i18n.text('Все получатели уже сохранили сообщение. Отмена не удалит их копии и уже не остановит доставку.')}</p>
+    {:else if stopEntries.some(entry=>controls(entry).received>0)}<p>{$i18n.text('Часть получателей уже сохранила сообщение. Отмена не удалит их копии и может уже не повлиять на доставку.')}</p>{/if}
+    <button disabled={busy||blocked} onclick={()=>void act(async()=>{await stop?.(confirmingStop);confirmingStop=[];exitSelection();})}>{$i18n.text('Остановить передачу')}</button>
   </CompactDialog>
 {/if}
 
@@ -1005,6 +1033,7 @@
 {#if editDraft}<EditMessageDialog text={editDraft.text} onSave={saveEdit} onClose={() => { editDraft = undefined; queueRead(); }} />{/if}
 
 <style>
+  .cancel-summary{overflow-wrap:anywhere;min-width:0}
   .group-pins { display:flex; align-items:center; gap:7px; flex:none; text-align:start; min-width:0; min-height:36px; padding:4px 9px; color:var(--accent); }
   .group-pins-label { min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
   .group-pins-count { border-radius:12px; background:var(--accent-soft); padding:1px 7px; font-variant-numeric:tabular-nums; }

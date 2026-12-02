@@ -2,9 +2,9 @@
   import { tr as i18n } from '$lib/i18n/language';
   import ChatIcon from './ChatIcon.svelte';
   import { selectionSummary } from './message-selection';
-  let { messages, selected, busy = false, onToggleAll, onForward, canForward = true, onDownload, onDelete, onHide, onCopy, onRetry, onCancel, retryCount=0, cancelCount=0, downloadCount }:
+  let { messages, selected, busy = false, onToggleAll, onForward, canForward = true, onDownload, onDelete, onHide, onCopy, onRetry, onCancel, retryCount=0, cancelCount=0, downloadCount, retryLabel, cancelLabel }:
     { messages: { id: string }[]; selected: string[]; busy?: boolean; onToggleAll(): void;
-      onForward(): void; canForward?:boolean; onDownload(): void; onDelete?(): void; onHide?(): void;onCopy?:()=>void;onRetry?:()=>void;onCancel?:()=>void;retryCount?:number;cancelCount?:number;downloadCount?:number } = $props();
+      onForward(): void; canForward?:boolean; onDownload(): void; onDelete?(): void; onHide?(): void;onCopy?:()=>void;onRetry?:()=>void;onCancel?:()=>void;retryCount?:number;cancelCount?:number;downloadCount?:number;retryLabel?:string;cancelLabel?:string } = $props();
   let more=$state(false);
   const summary = $derived(selectionSummary(messages, selected));
 </script>
@@ -25,8 +25,8 @@
       title={$i18n.text(onDelete ? "Удалить у меня" : "Скрыть у меня")}><ChatIcon name="trash" /></button>
   {/if}
   {#if onRetry&&retryCount>0||onCancel&&cancelCount>0}<details class="bulk-more" bind:open={more}><summary aria-label={$i18n.text('Другие действия с выбранными сообщениями')}>⋯</summary><div>
-    {#if onRetry&&retryCount>0}<button type="button" disabled={busy} onclick={()=>{more=false;onRetry?.();}}>{$i18n.text('Повторить отправку')} · {retryCount}</button>{/if}
-    {#if onCancel&&cancelCount>0}<button type="button" disabled={busy} onclick={()=>{more=false;onCancel?.();}}>{$i18n.text('Отменить отправки')} · {cancelCount}</button>{/if}
+    {#if onRetry&&retryCount>0}<button type="button" disabled={busy} onclick={()=>{more=false;onRetry?.();}}>{retryLabel??$i18n.text('Повторить отправку')} · {retryCount}</button>{/if}
+    {#if onCancel&&cancelCount>0}<button type="button" disabled={busy} onclick={()=>{more=false;onCancel?.();}}>{cancelLabel??$i18n.text('Отменить отправки')} · {cancelCount}</button>{/if}
   </div></details>{/if}
   {/if}
 </div>

@@ -39,7 +39,7 @@ type GroupPort = {
   nodeEnabled?(): boolean;
   lanOnly?(): boolean;
   rooms(): GroupRooms;
-  save(rooms: GroupRooms, file?: StagedGroupFile, forgetGroup?: string): Promise<void>;
+  save(rooms: GroupRooms, file?: StagedGroupFile, forgetGroup?: string, removeFiles?: {group:string;hashes:string[]}): Promise<void>;
   trackTransfer?(group: string, hash: string): () => void;
   progress?(group: string, hash: string, bytes: number, uploading: boolean): void;
   files?: GroupFileStore;
@@ -120,12 +120,13 @@ export class GroupController {
     this.savingDrafts.set(id, saving);
     return saving;
   }
-  private async save(room: GroupRoom, file?: StagedGroupFile, forget = false) {
+  private async save(room: GroupRoom, file?: StagedGroupFile, forget = false, removeFiles?: string[]) {
     if (!this.port.active()) throw new Error('group_inactive');
     const rooms = this.port.rooms();
     const updated = rooms.some(item => item.id === room.id)
       ? rooms.map(item => item.id === room.id ? room : item) : [...rooms, room];
-    await this.port.save([...updated.filter(item => !item.departed), ...updated.filter(item => item.departed).slice(-MAX_GROUPS * 7)], file, forget ? room.id : undefined);
+    await this.port.save([...updated.filter(item => !item.departed), ...updated.filter(item => item.departed).slice(-MAX_GROUPS * 7)], file, forget ? room.id : undefined,
+      removeFiles?.length ? {group:room.id,hashes:removeFiles} : undefined);
   }
 
   private async deliver(peer: string, value: GroupFrame) {
@@ -138,6 +139,7 @@ export class GroupController {
       if (control && (!room.members.includes(control.from) || !groupAudience(room, control).includes(peer) ||
           epochOf(room) - (control.epoch ?? 1) >= GROUP_KEY_HISTORY || !this.peersWithActions.has(room.id + ':' + peer))) return;
       entry = room.entries.find(item => item.from === this.port.self && item.packet === value.packet);
+      if (room.entries.some(item=>item.packet===value.packet&&(item.hidden||item.transferStopped))) return;
     }
     if (!this.port.active() || !this.port.allowed(peer) || !this.port.transport.ready(peer)) return;
     const stop = entry && this.port.trackTransfer?.(value.group, entry.hash);
@@ -289,7 +291,9 @@ export class GroupController {
     await this.attachments.obtain(group, hash);
     await this.run(async () => {
       const room = this.room(group), entry = room?.entries.find(item => item.hash === hash);
-      if (!room || !entry?.file || entry.fileReady && !entry.fileRequested) return;
+      // A completed durable write may win the race with a local stop. It is a
+      // real received copy and must still be acknowledged; deletion stays final.
+      if (!room || !entry?.file || entry.hidden || entry.fileReady && !entry.fileRequested) return;
       await this.save({ ...room, entries:room.entries.map(item =>
         item === entry ? { ...item, fileReady:true, fileRequested:undefined } : item) });
       if (entry.from !== this.port.self) void this.deliver(entry.from, { type:'file-ack', group, hashes:[hash] });
@@ -301,7 +305,27 @@ export class GroupController {
       const room = this.room(group);
       if (!room?.mls || room.departed || room.leaving) return;
       const selected = new Set(ids);
-      await this.save({ ...room, entries:room.entries.map(entry => selected.has(entry.id) ? { ...entry, hidden:true } : entry) });
+      const removed=room.entries.filter(entry=>selected.has(entry.id)).map(entry=>entry.hash);
+      for (const hash of removed) this.attachments?.cancel(group,hash);
+      await this.save({ ...room, entries:room.entries.map(entry => selected.has(entry.id) ? {
+        ...entry,hidden:true,transferStopped:true,text:'Сообщение удалено',file:undefined,nodeFile:undefined,
+        fileRequested:undefined,fileReady:undefined,fileNode:undefined,mentions:undefined,replyTo:undefined,
+      } : entry) },undefined,false,removed);
+    });
+  }
+
+  setTransfersStopped(group: string, ids: readonly string[], stopped: boolean) {
+    return this.run(async () => {
+      const room=this.room(group);
+      if (!room?.mls || room.departed || room.leaving) throw Error('group_message_unavailable');
+      const selected=new Set(ids);
+      const entries=room.entries.map(entry=>selected.has(entry.id)&&!entry.hidden ? {
+        ...entry,transferStopped:stopped?true as const:undefined,
+        ...entry.file&&entry.from!==this.port.self?{fileRequested:stopped?undefined:true as const}:{},
+      }:entry);
+      for (const entry of entries) if(selected.has(entry.id)&&entry.file&&stopped)this.attachments?.cancel(group,entry.hash);
+      const next={...room,entries};await this.save(next);
+      if(!stopped)for(const entry of entries)if(selected.has(entry.id)&&entry.from===this.port.self&&!entry.hidden)this.relay(next,messageFrame(group,entry));
     });
   }
 
@@ -313,7 +337,7 @@ export class GroupController {
     return this.run(async () => {
       const room = this.room(group);
       const entry = room?.entries.find(post => post.hash === hash);
-      if (!room?.mls || room.departed || room.leaving || !entry?.file || entry.from === this.port.self ||
+      if (!room?.mls || room.departed || room.leaving || !entry?.file || entry.hidden || entry.transferStopped || entry.from === this.port.self ||
           !!entry.fileRequested === requested) return;
       const updated = { ...entry, fileRequested:requested ? true as const : undefined };
       await this.save({ ...room, entries:room.entries.map(post => post === entry ? updated : post) });
@@ -330,7 +354,7 @@ export class GroupController {
   }
 
   private canQueueNodePost(room: GroupRoom, entry: GroupEntry, peer: string, now: number, file = false) {
-    if (!room.mls || room.departed || room.leaving || room.plan && !room.plan.key) return false;
+    if (!room.mls || room.departed || room.leaving || room.plan && !room.plan.key || entry.hidden || entry.transferStopped) return false;
     if (entry.from === peer || peer === this.port.self || !room.members.includes(peer) || !this.port.contact(peer) || !this.port.allowed(peer)) return false;
     if (!room.members.includes(entry.from) || epochOf(room) - (entry.epoch ?? 1) >= GROUP_KEY_HISTORY) return false;
     const since = availableSince(entry);
@@ -379,11 +403,11 @@ export class GroupController {
     }
   }
 
-  *sharedNodePosts():Iterable<GroupSharedPost> {
-    if(!this.port.active()||!this.port.nodeEnabled?.())return;
+  *sharedNodePosts(includeStopped=false):Iterable<GroupSharedPost> {
+    if(!this.port.active()||!includeStopped&&!this.port.nodeEnabled?.())return;
     for(const room of this.port.rooms())for(const entry of groupRecords(room).sort(replayOrder)) {
       const seal=entry.nodeSeal;
-      if(!seal||!this.canStoreShared({group:room.id,hash:entry.hash,shared:true,...entry.file?{file:true as const}:{}}))continue;
+      if(!seal||entry.hidden||!includeStopped&&!this.canStoreShared({group:room.id,hash:entry.hash,shared:true,...entry.file?{file:true as const}:{}}))continue;
       const manifest=entry.file?groupNodeManifest(room.id,entry):undefined;
       if(entry.file&&!manifest)continue;
       yield {group:room.id,hash:entry.hash,packet:entry.packet,seal,...manifest?{manifest}:{}};
@@ -392,7 +416,7 @@ export class GroupController {
   canStoreShared(ref:GroupNodeReference) {
     const room=this.room(ref.group),entry=room&&groupRecords(room).find(e=>e.hash===ref.hash),seal=entry?.nodeSeal;
     if(!this.port.active()||!this.port.nodeEnabled?.()||!room?.mls||room.departed||room.leaving||room.plan&&!room.plan.key||
-        !entry||!seal||!seal.body.members.includes(this.port.self)||!room.members.includes(this.port.self)||
+        !entry||entry.hidden||entry.transferStopped||!seal||!seal.body.members.includes(this.port.self)||!room.members.includes(this.port.self)||
         seal.body.expiresAt<=Date.now()||Date.now()-(availableSince(entry)??Date.now())<2000)return false;
     if(entry.file && !entry.fileReady && entry.from!==this.port.self)return false;
     return seal.body.members.some(peer=>peer!==entry.from&&peer!==this.port.self&&
@@ -408,7 +432,7 @@ export class GroupController {
     if(!this.port.allowed(seal.body.author))return;
     await this.receive(seal.body.author,{type:'message',group:seal.body.group,packet,seal},node);
     const room=this.room(seal.body.group),entry=room&&groupRecords(room).find(e=>e.hash===seal.body.hash);
-    if(!room||!entry||!await validGroupSealFor(room.id,entry,seal))return;
+    if(!room||!entry||entry.hidden||!await validGroupSealFor(room.id,entry,seal))return;
     await this.run(async()=>{
       const current=this.room(room.id)!,field=entry.action?'actions':'entries';
       const post=current[field]?.find(e=>e.hash===entry.hash);
@@ -461,7 +485,7 @@ export class GroupController {
     const entry = room.entries.find(value => value.hash === ref.hash);
     if(ref.shared&&(!entry?.nodeSeal||!this.port.allowed(entry.nodeSeal.body.author)))return;
     const normalized = normalizeFileOffer(offer);
-    if (entry?.file && normalized && (ref.shared ? !!entry.nodeSeal&&entry.nodeSeal.body.members.includes(peer) : room.members.includes(entry.from)) &&
+    if (entry?.file && !entry.hidden && (!entry.transferStopped||entry.fileReady) && normalized && (ref.shared ? !!entry.nodeSeal&&entry.nodeSeal.body.members.includes(peer) : room.members.includes(entry.from)) &&
         epochOf(room) - (entry.epoch ?? 1) < GROUP_KEY_HISTORY &&
         groupAudience(room, entry).includes(peer) && groupAudience(room, entry).includes(this.port.self) &&
         sameFileOffer(normalizeFileOffer({ ...entry.file, id:offer.id })!, normalized)) return entry.file;
