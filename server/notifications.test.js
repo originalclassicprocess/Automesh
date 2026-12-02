@@ -20,7 +20,7 @@ async function invoke(service,method,action,body){
 }
 async function fixture(options={}){
   let t=Date.now();const sent=[];const origin=options.origin??'https://notify.automesh.online';
-  const service=createNotifications({origin,directory:options.directory??':memory:',now:()=>t,send:async(s,p,o)=>{sent.push({subscription:s,payload:JSON.parse(p),options:o});if(options.fail)throw Object.assign(Error('outage'),{statusCode:503});}});cleanup.push(()=>service.close());
+  const service=createNotifications({origin,directory:options.directory??':memory:',now:()=>t,send:async(s,p,o)=>{sent.push({subscription:s,payload:JSON.parse(p),options:o});await options.send?.(JSON.parse(p));if(options.fail)throw Object.assign(Error('outage'),{statusCode:503});}});cleanup.push(()=>service.close());
   const call=async(p,action,body)=>invoke(service,'POST',action,await input(p,origin,action,body,t));
   const register=(p,allowed,node=false)=>call(p,'register',{subscription:subscription(),allowed:allowed.map(a=>a.account),locale:'ru',node});
   const settle=async()=>{for(let n=0;n<5;n++)await new Promise(r=>setImmediate(r));await service.drain();};
@@ -42,6 +42,17 @@ describe('isolated Web Push provider',()=>{
     const body={to:b.account,group,event:token(),mention:false,kind:'cancel'};
     await f.call(a,'group-notify',body);await f.call(a,'group-notify',{...body,kind:'message'});await f.call(a,'group-notify',{...body,kind:'attempt'});
     await f.settle();expect(f.sent).toHaveLength(0);
+  });
+  it('does not let completion of an in-flight attempt overwrite its queued ready replacement',async()=>{
+    let release;const gate=new Promise(resolve=>release=resolve);
+    const f=await fixture({send:payload=>payload.kind==='group-attempt'?gate:undefined}),a=await person(),b=await person(),group=webcrypto.randomUUID();await f.register(b,[]);
+    await f.call(b,'group-policy',{groups:[{id:group,members:[a.account],muted:0,mentions:false,viewing:false}]});
+    const body={to:b.account,group,event:token(),mention:false,kind:'attempt'};
+    try{
+      await f.call(a,'group-notify',body);const draining=f.service.drain();await new Promise(r=>setImmediate(r));
+      expect(f.sent).toHaveLength(1);await f.call(a,'group-notify',{...body,kind:'message'});release();await draining;await f.settle();
+      expect(f.sent.map(x=>x.payload.kind)).toEqual(['group-attempt','group-message']);
+    }finally{release();}
   });
   it('authorizes group push separately from contacts, deduplicates events, and revokes a departed member',async()=>{
     const f=await fixture(),a=await person(),b=await person(),outsider=await person(),group=webcrypto.randomUUID();
