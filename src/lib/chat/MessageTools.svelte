@@ -8,12 +8,13 @@
   import {LEGACY_REACTIONS as REACTIONS} from './reactions';
   type View = 'menu' | 'status' | 'route' | 'share';
   let { message, status, recipient, courier, shareText, openView, disabled = false, canReply, onOpen, onClose,
-    onReply, onForward, onSelect, onStop, onDownload, onDelete, onHide, onRoute, onStatus, onPin, pinLabel, pinned = false, canPin = true, canForward = true, canSelect = true, loadShareFile, onCancelNode, onRetryNode, onRetryRadio, channelMode=false, onCopy, onRetryChannel,onReact,onEdit }: {
+    onReply, onForward, onSelect, onStop, onPause, onRetry, onDownload, onDelete, onHide, onRoute, onStatus, onPin, pinLabel, pinned = false, canPin = true, canForward = true, canSelect = true, loadShareFile, onCancelNode, onRetryNode, onRetryRadio, channelMode=false, onCopy, onRetryChannel,onReact,onEdit }: {
     message: ChatEntry; status: MessageStatus; recipient: string; courier?: string; shareText: string;
     openView: View | null; disabled?: boolean; canReply: boolean;
     onOpen: (view: View) => void; onClose: () => void; onReply: () => void; onForward: () => void;
     onSelect: () => void; onStop?: () => void; onDownload: () => void; onDelete?: () => void; onHide?: () => void; onRoute?: () => void;
     onStatus?: () => void;
+    onPause?:()=>void;onRetry?:()=>void;
     onPin?: () => void; pinLabel?: string; pinned?: boolean; canPin?: boolean; canForward?: boolean; canSelect?: boolean;
     onCancelNode?:()=>void; onRetryNode?:()=>void;
     onRetryRadio?:()=>void; channelMode?:boolean;onCopy?:()=>void;onRetryChannel?:()=>void;
@@ -51,6 +52,7 @@
         {#if onEdit}<button disabled={disabled} onclick={()=>run(onEdit!)}><span class="action-icon" aria-hidden="true">✎</span> {$i18n.text('Изменить текст')}</button>{/if}
         {#if onCopy}<button disabled={disabled} onclick={()=>run(onCopy!)}><span class="action-icon" aria-hidden="true">⧉</span> {$i18n.text("Скопировать текст")}</button>{/if}
         {#if onRetryChannel}<button disabled={disabled} onclick={()=>run(onRetryChannel!)}><span class="action-icon" aria-hidden="true">↻</span> {$i18n.text("Отправить снова")}</button>{/if}
+        {#if onRetry}<button disabled={disabled} onclick={()=>run(onRetry!)}><span class="action-icon" aria-hidden="true">↻</span> {$i18n.text(message.direction==='incoming'?"Повторить":"Отправить снова")}</button>{/if}
         <button disabled={!canReply || disabled} onclick={() => run(onReply)}><span class="action-icon" aria-hidden="true">↩</span> {$i18n.text("Ответить")}</button>
         {#if !channelMode && onPin}<button disabled={!canReply || disabled || !canPin} title={!canPin ? $i18n.text("Нет разрешения на эту функцию") : undefined} onclick={() => run(onPin!)}><span class="action-icon" aria-hidden="true">⌖</span> {pinned ? $i18n.text("Снять мой закреп") : pinLabel ?? $i18n.text("Закрепить для обоих")}</button>{/if}
         <button disabled={disabled || !downloadable || !canForward} title={!canForward ? $i18n.text("Пока недоступно на подключённом устройстве") : undefined} onclick={() => run(onForward)}><span class="action-icon" aria-hidden="true">↪</span> {$i18n.text("Переслать")}</button>
@@ -58,7 +60,8 @@
         {#if onCancelNode && !message.nodeQueue && !['delivered','read'].includes(message.delivery??'')}<button disabled={disabled} onclick={()=>run(onCancelNode!)}><span class="action-icon" aria-hidden="true">⊘</span> {$i18n.text("Отменить на ноде")}</button>{/if}
         {#if onRetryNode && ['canceled','expired'].includes(message.nodeQueue??'')}<button disabled={disabled || !!message.fileDeleted} onclick={()=>run(onRetryNode!)}><span class="action-icon" aria-hidden="true">↻</span> {$i18n.text("Отправить снова")}</button>{/if}
         {#if onRetryRadio}<button disabled={disabled||['queued','transmitting'].includes(message.radioDelivery??'')} onclick={()=>run(onRetryRadio!)}><span class="action-icon" aria-hidden="true">↻</span> {$i18n.text('Повторить по LoRa')}</button>{/if}
-        {#if onStop && canStopFile(message) && !onCancelNode}<button disabled={disabled} onclick={() => run(onStop!)}><span class="action-icon" aria-hidden="true">⊘</span> {$i18n.text("Остановить передачу")}</button>{/if}
+        {#if onPause}<button disabled={disabled} onclick={()=>run(onPause!)}><span class="action-icon" aria-hidden="true">⊘</span> {$i18n.text("Остановить передачу")}</button>
+        {:else if onStop && canStopFile(message) && !onCancelNode}<button disabled={disabled} onclick={() => run(onStop!)}><span class="action-icon" aria-hidden="true">⊘</span> {$i18n.text("Остановить передачу")}</button>{/if}
         <button disabled={disabled || !downloadable} onclick={() => onOpen('share')}><span class="action-icon" aria-hidden="true">↑</span> {$i18n.text("Поделиться вне Automesh")}</button>
         <button disabled={disabled || !downloadable} onclick={() => run(onDownload)}><span class="action-icon" aria-hidden="true">↓</span> {$i18n("m_c82942a6cdbc", {v0: (message.file ? $i18n.text("файл") : $i18n.text("текст"))})}</button>
         <button onclick={() => onStatus ? run(onStatus) : onOpen('status')}><span class="action-icon" aria-hidden="true">ⓘ</span> {$i18n.text("Подробнее о статусе")}</button>

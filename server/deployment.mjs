@@ -11,6 +11,8 @@ import { gunzipSync, brotliDecompressSync } from 'node:zlib';
 const managed = ['build', 'server', 'src', 'nodes', 'docs', 'app.cjs', 'package.json', 'package-lock.json',
   'release-manifest.json', 'HISTORY.md', 'CHANGELOG.md', 'LICENSE', 'THIRD_PARTY_NOTICES.md', 'README.md', 'README.ru.md', 'SECURITY.md', 'CONTRIBUTING.md', '.env.example'];
 const idPattern = /^(deploy|rollback)-[0-9]+-[a-f0-9-]{36}$/;
+const MAX_RELEASE_FILES = 10_000;
+const MAX_DEPLOYMENT_FILES = 24_000;
 const versionPattern = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/;
 const json = path => JSON.parse(readFileSync(path, 'utf8'));
 const sha = bytes => createHash('sha256').update(bytes).digest('hex');
@@ -53,10 +55,21 @@ function checkManaged(root) {
     if (lstatSync(path).isDirectory()) files(path); else regular(path);
   }
 }
+const immutablePrefix = 'build/client/_app/immutable/';
+function sourceAssets(manifest) {
+  const paths=manifest?.sourceAssets;if(paths===undefined)return;
+  const listed=new Set((manifest.files??[]).map(file=>file.path));
+  if(!Array.isArray(paths)||paths.length>MAX_RELEASE_FILES||new Set(paths).size!==paths.length||paths.some(path=>
+    typeof path!=='string'||!path.startsWith(immutablePrefix)||!listed.has(path)||!/^[A-Za-z0-9_.\/-]+$/.test(path)||
+    path.split('/').some(part=>!part||part==='.'||part==='..')))throw Error('Invalid source asset manifest');
+  return paths;
+}
 function rewriteManifest(root, version, retainedAssetVersions = []) {
-  atomicJson(join(root, 'release-manifest.json'), { version, retainedAssetVersions,
+  const previous=present(join(root,'release-manifest.json'))?json(join(root,'release-manifest.json')):{};
+  const own=sourceAssets(previous);
+  atomicJson(join(root, 'release-manifest.json'), { version, retainedAssetVersions,...own?{sourceAssets:own}:{},
     files: files(root).filter(path => path !== 'release-manifest.json').map(path => ({ path, sha256: sha(readFileSync(join(root, path))) })) });
-  return validateRelease(root);
+  return validateManifest(root, MAX_DEPLOYMENT_FILES);
 }
 function snapshot(root) {
   return managed.flatMap(name => {
@@ -71,11 +84,13 @@ export function releaseVersion(root) {
   if (typeof value !== 'string' || !versionPattern.test(value)) throw new Error('Invalid release version');
   return value;
 }
-export function validateRelease(root) {
+export function validateRelease(root) { return validateManifest(root, MAX_RELEASE_FILES); }
+function validateManifest(root, maxFiles) {
   regular(root, true); regular(join(root, 'release-manifest.json'));
   const manifest = json(join(root, 'release-manifest.json'));
-  if (!manifest || !Array.isArray(manifest.files) || manifest.files.length < 1 || manifest.files.length > 10000)
+  if (!manifest || !Array.isArray(manifest.files) || manifest.files.length < 1 || manifest.files.length > maxFiles)
     throw new Error('Invalid release manifest');
+  sourceAssets(manifest);
   const listed = new Set();
   for (const file of manifest.files) {
     if (typeof file.path !== 'string' || !/^[A-Za-z0-9_.\/-]+$/.test(file.path) ||
@@ -99,12 +114,23 @@ export function validateRelease(root) {
   return manifest;
 }
 
-function dependencyState(root) {
+function dependencyState(root, ignoreWs = false) {
   const pkg = json(join(root, 'package.json')); const lock = json(join(root, 'package-lock.json'));
   if (lock.lockfileVersion !== 3 || !lock.packages) throw new Error('Unsupported dependency lock');
-  const sort = value => Object.entries(value || {}).sort(([a], [b]) => a.localeCompare(b));
+  const sort = value => Object.entries(value || {}).filter(([name]) => !ignoreWs || name !== 'ws').sort(([a], [b]) => a.localeCompare(b));
   return JSON.stringify([sort(pkg.dependencies), sort(pkg.optionalDependencies), sort(pkg.overrides),
-    Object.entries(lock.packages).filter(([path, entry]) => path && !entry.dev).sort(([a], [b]) => a.localeCompare(b))]);
+    Object.entries(lock.packages).filter(([path, entry]) => path && !entry.dev && (!ignoreWs || path !== 'node_modules/ws')).sort(([a], [b]) => a.localeCompare(b))]);
+}
+// An operator may preinstall this audited, backwards-compatible security patch
+// without changing release metadata or the managed node_modules symlink. Every
+// other dependency change still requires explicit maintenance.
+export function compatibleWsMaintenance(root, candidate) {
+  try {
+    const versions = [root, candidate].map(dir => json(join(dir, 'package-lock.json')).packages?.['node_modules/ws']?.version);
+    if (!versions.includes('8.23.1') || versions.some(v => !/^8\.(?:21|22|23)\.\d+$/.test(v ?? ''))) return false;
+    if (json(join(root, 'node_modules/ws/package.json')).version !== '8.23.1') return false;
+    return dependencyState(root, true) === dependencyState(candidate, true);
+  } catch { return false; }
 }
 function equivalentCompressedAsset(source, target) {
   const extension = source.endsWith('.gz') ? '.gz' : source.endsWith('.br') ? '.br' : null;
@@ -125,17 +151,24 @@ function equivalentCompressedAsset(source, target) {
 function retainAssets(root, candidate, manifest) {
   const old = join(root, 'build/client/_app/immutable');
   if (!existsSync(old)) return;
-  for (const name of files(old)) {
+  const own=sourceAssets(manifest);
+  const previous=present(join(root,'release-manifest.json'))?json(join(root,'release-manifest.json')):{};
+  const selected=sourceAssets(previous), names=files(old);
+  const wanted=selected&&new Set(selected.map(path=>path.slice(immutablePrefix.length)));
+  if(wanted&&[...wanted].some(name=>!names.includes(name)))throw Error('Missing source asset');
+  const expected=new Map((previous.files??[]).map(file=>[file.path,file.sha256]));
+  for (const name of wanted?[...wanted]:names) {
     const source = join(old, name); const target = join(candidate, 'build/client/_app/immutable', name);
+    if(wanted&&sha(readFileSync(source))!==expected.get(immutablePrefix+name))throw Error('Retained asset checksum mismatch');
     if (existsSync(target)) {
       if (sha(readFileSync(source)) !== sha(readFileSync(target)) && !equivalentCompressedAsset(source, target))
         throw new Error('Immutable asset collision');
     } else { mkdirSync(dirname(target), { recursive: true }); cpSync(source, target); }
   }
   const retained = new Set([...(manifest.retainedAssetVersions || []), releaseVersion(root)]);
-  atomicJson(join(candidate, 'release-manifest.json'), { ...manifest, retainedAssetVersions: [...retained],
+  atomicJson(join(candidate, 'release-manifest.json'), { ...manifest, ...own?{sourceAssets:own}:{}, retainedAssetVersions: [...retained],
     files: files(candidate).filter(path => path !== 'release-manifest.json').map(path => ({ path, sha256: sha(readFileSync(join(candidate, path))) })) });
-  validateRelease(candidate);
+  validateManifest(candidate, MAX_DEPLOYMENT_FILES);
 }
 function lastDeployment(root) {
   const path = join(root, '.deploy-last.json');
@@ -200,10 +233,10 @@ export async function updateApplication({ root, candidate, operation = 'deploy',
     }
     candidate = inside(join(root, '.deploy-incoming'), candidate);
     for (let parent = resolve(candidate); parent !== root; parent = dirname(parent)) regular(parent, true);
-    const manifest = validateRelease(candidate);
+    const manifest = operation === 'rollback' ? validateManifest(candidate,MAX_DEPLOYMENT_FILES) : validateRelease(candidate);
     // Deliberately REFUSE before touching the live site when dependencies change.
     // A managed cPanel node_modules symlink must not be replaced/cleared by npm ci.
-    if (dependencyState(root) !== dependencyState(candidate)) throw new Error('Production dependencies changed; manual dependency maintenance required before deployment');
+    if (dependencyState(root) !== dependencyState(candidate) && !compatibleWsMaintenance(root, candidate)) throw new Error('Production dependencies changed; manual dependency maintenance required before deployment');
     retainAssets(root, candidate, manifest);
     const id = `deploy-${Date.now()}-${randomUUID()}`;
     const backup = join(root, '.deploy-backups', id); mkdirSync(backup, { recursive: true, mode: 0o700 });

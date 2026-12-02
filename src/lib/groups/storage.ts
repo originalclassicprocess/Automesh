@@ -22,7 +22,7 @@ export type GroupEntry = GroupPost & { hash: string; packet: string; audience?: 
   nodeSeal?:GroupNodeSeal;
   nodeStorage?:{courier:string;custodian:string;expiresAt:number;status:'uploading'|'stored'|'acknowledged'|'expired'|'canceled'};
   nodeStatus?: Record<string, GroupNodeStatus>; nodeFileStatus?: Record<string, GroupNodeStatus>; fileNode?: string; fileRequested?: true;
-  fileReady?: true; hidden?: true; fileReceivedBy?: string[]; receivedBy?: string[]; receipts?: GroupReceipt[] };
+  fileReady?: true; hidden?: true; transferStopped?: true; fileReceivedBy?: string[]; receivedBy?: string[]; receipts?: GroupReceipt[] };
 export type GroupRoom = {
   id: string; title: string; owner: string; members: string[];
   draft?: GroupKeyDraft; keys: Record<string, string>; welcome?: string; mls?: string; entries: GroupEntry[]; actions?: GroupEntry[];
@@ -188,6 +188,7 @@ export function restoreGroups(value: unknown): GroupRooms {
         ...(file && entry.fileReady === true ? { fileReady:true as const } : {}),
         ...(file && Array.isArray(entry.fileReceivedBy) ? { fileReceivedBy:audience.filter(peer => peer !== entry.from && entry.fileReceivedBy!.includes(peer)) } : {}),
         ...(entry.hidden === true ? { hidden:true as const } : {}),
+        ...(entry.transferStopped === true ? { transferStopped:true as const } : {}),
         ...(isValidAccountId(entry.route?.peer ?? '') ? { route:{ peer:entry.route!.peer,
           ...(isValidAccountId(entry.route?.node ?? '') ? { node:entry.route!.node } : {}) } } : {}),
         ...(entry.unread === true ? { unread:true as const } : {}),

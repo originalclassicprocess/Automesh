@@ -95,6 +95,7 @@ copy('docs/DEVICE_REPLICATION_STAGE.md');
 copy('docs/DEVICE_HISTORY_TRANSFER.md');
 copy('docs/CLEAN_START.md'); copy('docs/VERIFY_RELEASE.md');
 writeFileSync(join(destination, 'docs/build-info.json'), JSON.stringify(buildInformation(root), null, 2) + '\n');
+const sourceAssets = files(destination).filter(path=>path.startsWith('build/client/_app/immutable/'));
 // Retain only immutable resources, never the old HTML/worker/server. Existing
 // current assets win; old tabs can still load their own hashed modules.
 for (const previousRelease of previousReleases) cpSync(join(previousRelease, 'build/client/_app/immutable'),
@@ -130,7 +131,7 @@ function files(directory, prefix = '') {
 }
 const manifest = files(destination).map(path => ({ path,
   sha256: createHash('sha256').update(readFileSync(join(destination, path))).digest('hex') }));
-writeFileSync(join(destination, 'release-manifest.json'), JSON.stringify({ version,
+writeFileSync(join(destination, 'release-manifest.json'), JSON.stringify({ version, sourceAssets,
   ...(previousVersions.length ? { retainedAssetVersions: [...new Set(previousVersions)] } : {}), files: manifest }, null, 2) + '\n');
 console.log(`Release prepared (not uploaded): ${destination}`);
 console.log(`Version: ${version}; files: ${manifest.length}. See docs/DEPLOYMENT.md.`);

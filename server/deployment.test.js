@@ -90,6 +90,32 @@ describe('operator deployment transaction (no live hosting involved)', () => {
     expect(existsSync(join(f.root, 'build/client/_app/immutable/new.js'))).toBe(true);
     expect(read(join(result.backup, 'journal.json')).state).toBe('committed'); preserved(f.root);
   });
+  it('retains the previous source assets without accumulating older version assets on every update', async () => {
+    const f=fixture(),prefix='build/client/_app/immutable/';
+    put(f.root,prefix+'obsolete.js','obsolete');
+    // The test installer adds a local .env and dependencies outside the release.
+    const old=read(join(f.root,'release-manifest.json'));
+    old.files.push({path:prefix+'obsolete.js',sha256:createHash('sha256').update('obsolete').digest('hex')});
+    old.sourceAssets=[prefix+'old.js'];put(f.root,'release-manifest.json',JSON.stringify(old));
+    const source=(root,version)=>{const m=read(join(root,'release-manifest.json'));m.sourceAssets=[prefix+version+'.js'];put(root,'release-manifest.json',JSON.stringify(m));};
+    source(f.candidate,'new');await updateApplication(f);
+    expect(existsSync(join(f.root,prefix+'obsolete.js'))).toBe(false);
+    expect(existsSync(join(f.root,prefix+'old.js'))).toBe(true);
+    expect(read(join(f.root,'release-manifest.json')).sourceAssets).toEqual([prefix+'new.js']);
+    const second=join(f.root,'.deploy-incoming','second','release');release(second,'next');source(second,'next');
+    await updateApplication({...f,candidate:second});
+    expect(existsSync(join(f.root,prefix+'new.js'))).toBe(true);
+    expect(existsSync(join(f.root,prefix+'next.js'))).toBe(true);
+    expect(existsSync(join(f.root,prefix+'old.js'))).toBe(false);
+    await updateApplication({...f,operation:'rollback'});
+    expect(releaseVersion(f.root)).toBe('new');preserved(f.root);
+  });
+  it('rejects source-asset metadata outside the immutable manifest before stopping the app', async () => {
+    const f=fixture(),m=read(join(f.candidate,'release-manifest.json'));m.sourceAssets=['server/app.js'];
+    put(f.candidate,'release-manifest.json',JSON.stringify(m));
+    await expect(updateApplication(f)).rejects.toThrow('source asset manifest');
+    expect(f.lifecycle).not.toHaveBeenCalled();expect(releaseVersion(f.root)).toBe('old');preserved(f.root);
+  });
   it('restores original application if new version fails its probe', async () => {
     const f = fixture(); f.probe.mockImplementation(async version => { if (version === 'new') throw new Error('probe failed'); });
     await expect(updateApplication(f)).rejects.toThrow('probe failed');
@@ -208,4 +234,22 @@ describe('cPanel lifecycle adapter', () => {
     await expect(stopLiteSpeedWorkers(root, run, signal, async () => {}, 1001)).rejects.toThrow('no live files replaced');
     expect(signal).toHaveBeenCalledExactlyOnceWith(123, 'SIGTERM');
   });
+});
+
+it('deploys across only the preinstalled ws security patch and keeps it through rollback', async () => {
+  const f = fixture();
+  const addWs = (root, version) => {
+    const pkg = read(join(root, 'package.json')); pkg.dependencies.ws = version;
+    put(root, 'package.json', JSON.stringify(pkg));
+    const lock = read(join(root, 'package-lock.json')); lock.packages['node_modules/ws'] = { version };
+    put(root, 'package-lock.json', JSON.stringify(lock));
+  };
+  addWs(f.root, '8.21.3'); addWs(f.candidate, '8.23.1'); manifest(f.candidate);
+  await expect(updateApplication(f)).rejects.toThrow('dependency maintenance');
+  expect(f.lifecycle).not.toHaveBeenCalled();
+  put(f.root, 'node_modules/ws/package.json', '{"name":"ws","version":"8.23.1"}');
+  await updateApplication(f); await updateApplication({ ...f, operation: 'rollback' });
+  expect(releaseVersion(f.root)).toBe('old');
+  expect(read(join(f.root, 'node_modules/ws/package.json')).version).toBe('8.23.1');
+  preserved(f.root);
 });

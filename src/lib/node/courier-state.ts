@@ -17,6 +17,7 @@ export type CourierState = { version: 1|2|3; enabled: boolean; node: (NodeAddres
   keys: CourierKey[]; bundles: Record<string, CourierBundle>; used: Record<string, number>;
   pending: CourierJob[]; acks: { id: string; sender: string; digest: string; receipt: string; expiresAt: number }[];
   groupJobs?: Record<string, GroupNodeReference>;
+  canceling?: string[];
   outgoingFiles: Record<string, AttachmentManifest>; incomingFiles: IncomingAttachment[]; sharedQueue?:SharedQueueState };
 export const emptyCourierState = (): CourierState => ({ version: 1, enabled: false, node: null, keys: [], bundles: {}, used: {}, pending: [], acks: [], outgoingFiles: {}, incomingFiles: [] });
 // Used by history/file cleanup as well as migration; never leave an orphaned
@@ -25,6 +26,7 @@ export function pruneCourierOutbox(s: CourierState, drop?: (peer: string, id: st
   const pending = s.pending.filter(j => !drop?.(j.body.to, j.body.id));
   const ids = new Set(pending.map(j => j.body.id));
   return { ...s, pending,
+    ...(s.canceling?{canceling:s.canceling.filter(id=>ids.has(id))}:{}),
     ...(s.groupJobs ? { groupJobs:Object.fromEntries(Object.entries(s.groupJobs).filter(([id]) => ids.has(id))) } : {}),
     outgoingFiles:Object.fromEntries(Object.entries(s.outgoingFiles ?? {}).filter(([id]) => ids.has(id))) };
 }
@@ -57,6 +59,10 @@ export function restoreCourierState(value: unknown): CourierState {
         Object.values(s.groupJobs).some(ref => !validGroupRef(ref))) throw Error('invalid_group_node_jobs');
     s.groupJobs = Object.fromEntries(Object.entries(s.groupJobs).filter(([id, ref]) =>
       s.pending.some(job => job.body.id === id && !!job.body.attachment === !!ref.file)));
+  }
+  if(s.canceling!==undefined){
+    if(!Array.isArray(s.canceling)||s.canceling.length>100||s.canceling.some(id=>!courierId(id)))throw Error('invalid_courier_state');
+    s.canceling=[...new Set(s.canceling)].filter(id=>s.pending.some(job=>job.body.id===id));
   }
   if (s.node && (homeNodeUrl(s.node.url) !== s.node.url || !/^[a-f0-9]{32}$/.test(s.node.nodeId) || !isValidAccountId(s.node.address))) throw new Error('invalid_courier_state');
   for(const k of s.keys){

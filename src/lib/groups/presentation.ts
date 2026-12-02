@@ -3,7 +3,7 @@ import type { ChatEntry } from '$lib/chat/session-chats';
 import { groupAudience, type GroupEntry, type GroupRoom } from './storage';
 import { transferPercent, type FileProgress } from '$lib/chat/transfer-progress';
 
-export type GroupDeliveryPhase = 'searching' | 'sending';
+export type GroupDeliveryPhase = 'searching' | 'sending' | 'canceling';
 
 export function groupChatEntry(entry: GroupEntry, self: string, ready = false): ChatEntry {
   return { id:entry.id, from:entry.from, text:entry.text, timestamp:entry.sentAt ?? 0,
@@ -35,17 +35,18 @@ export function groupTransferEntry(room: GroupRoom, entry: GroupEntry, self: str
   if (!entry.file) return message;
   if (entry.from === self) {
     const peers=groupRecipients(room,entry);
-    return {...message,fileStatus:activity==='sending'?'sending':'offered',fileProgress:progress?.bytes,
+    return {...message,fileStatus:entry.transferStopped?'canceled':activity==='sending'?'sending':'offered',fileProgress:progress?.bytes,
       nodeQueue:peers.some(peer=>peer.fileNode==='expired')?'expired':peers.some(peer=>peer.fileNode==='canceled')?'canceled':undefined,
       delivery:peers.every(peer=>peer.received||peer.stored)?'stored':'queued'};
   }
   return {...message,fileProgress:progress?.bytes,fileAccepted:entry.fileRequested,
-    ...message.fileStatus!=='ready'&&progress?{fileStatus:'receiving' as const}:{}};
+    ...entry.transferStopped?{fileStatus:'canceled' as const}:message.fileStatus!=='ready'&&progress?{fileStatus:'receiving' as const}:{}};
 }
 
 export function groupDelivery(room: GroupRoom, entry: GroupEntry, self: string, ready = false,
   activity?: GroupDeliveryPhase, searching?: ReadonlySet<string>,now=Date.now(),progress?:FileProgress): { status:MessageStatus; count?: string } {
   const message = groupChatEntry(entry, self, ready);
+  if(entry.transferStopped&&entry.from!==self&&message.fileStatus!=='ready')return {status:messageStatus({...message,fileStatus:'canceled'})};
   if (entry.from !== self) return { status:messageStatus(progress && !progress.uploading && message.fileStatus !== 'ready'
     ? {...message,fileStatus:'receiving',fileProgress:progress.bytes} : message) };
   const recipients = groupRecipients(room, entry,now);
@@ -60,16 +61,18 @@ export function groupDelivery(room: GroupRoom, entry: GroupEntry, self: string, 
     return result('✓✓', 'Прочитано всеми', 'Все получатели подтвердили получение и прочтение сообщения.', 'success');
   if (received === total)
     return result('✓', 'Получено всеми', 'Все получатели подтвердили получение сообщения целиком.', 'success');
-  if (stored) return result('☁', 'Сохранено на ноде', received + stored === total
+  if(activity==='canceling')return result('◷','Отменяем на ноде','Передача с этого устройства остановлена. Ждём подтверждения отмены на вашей ноде. Уже полученные копии у участников и других нод не удаляются.','waiting');
+  if (stored) return result('☁', 'Сохранено на ноде', entry.transferStopped ? 'Локальная отправка остановлена. Подтверждённая копия на ноде остаётся доступной получателям, пока её отмена не подтверждена.' : received + stored === total
     ? 'Для каждого получателя есть подтверждение получения или сохранения полной копии на ноде. Приложение можно закрыть, пока нода доступна.'
     : 'Нода сохранила полную копию для части получателей. Для остальных доставка продолжается. Оставьте приложение открытым.',
     'success', received + stored === total ? undefined : `${stored}/${total}`);
-  if (received) return result('✓', 'Получено', 'Часть участников получила сообщение целиком. Чтобы остальные могли получить его, оставьте приложение открытым.',
+  if (received) return result('✓', 'Получено', entry.transferStopped ? 'Часть участников уже получила сообщение. Локальная отправка остановлена; полученные копии у них сохраняются.' : 'Часть участников получила сообщение целиком. Чтобы остальные могли получить его, оставьте приложение открытым.',
     'success', `${received}/${total}`);
+  if(entry.transferStopped)return result('⊘','Остановлено на этом устройстве','Локальная отправка остановлена. Копии, уже принятые участниками или другими нодами, могут продолжать доставляться.','neutral');
   if(recipients.some(peer=>(entry.file?peer.fileNode:peer.cardNode)==='expired'))
     return result('◷','Срок хранения истёк','Нода удалила общую копию по сроку. Локальная копия осталась; её можно отправить заново.','error');
   if(recipients.some(peer=>(entry.file?peer.fileNode:peer.cardNode)==='canceled'))
-    return result('×','Отменено вами','Нода подтвердила удаление общей копии. Уже полученные копии остаются у участников.','error');
+    return result('⊘','Отменено вами','Нода подтвердила удаление общей копии. Уже полученные копии остаются у участников.','neutral');
   if (activity === 'sending')
     return result('↑', progress ? transferPercent(progress.bytes,progress.total) === 100 ? 'Подтверждаем сохранение' : `Отправляем ${transferPercent(progress.bytes,progress.total)}%` : 'Отправляем', 'Идёт передача. Процент показывает байты текущего маршрута; сохранение подтверждается отдельно. Оставьте приложение открытым до подтверждения.', 'waiting');
   if (activity === 'searching' || recipients.some(({ peer }) => room.members.includes(peer) && searching?.has(peer)))

@@ -47,7 +47,7 @@ export class GroupAttachments {
     if (!room?.mls || room.departed || room.leaving || (room.plan && !room.plan.key) || !room.members.includes(this.port.self) ||
         (epoch !== undefined && epochOf(room) !== epoch)) return;
     const entry = room.entries.find(message => message.hash === hash);
-    if (!entry?.file) return;
+    if (!entry?.file || entry.hidden) return;
     const audience = groupAudience(room, entry);
     if (!audience.includes(this.port.self) || (peer !== undefined &&
       (!room.members.includes(peer) || !audience.includes(peer) || !this.port.allowed(peer) || !this.port.transport.ready(peer)))) return;
@@ -75,7 +75,7 @@ export class GroupAttachments {
 
   private async fetch(group: string, hash: string): Promise<void> {
     const current = this.entry(group, hash);
-    if (!current) throw new Error('group_file_unavailable');
+    if (!current || current.entry.transferStopped) throw new Error('group_file_unavailable');
     const saved = await this.read(group, hash);
     if (saved) { saved.fill(0); return; }
     const { room, entry } = current;
@@ -94,7 +94,7 @@ export class GroupAttachments {
         if (!await this.request(peer, ref, bytes)) continue;
         if (await sha256Hex(bytes) !== entry.file.sha256) continue;
         const latest = this.entry(group, hash, undefined, epoch);
-        if (!latest?.room.members.includes(peer) || !this.port.allowed(peer)) continue;
+        if (!latest?.room.members.includes(peer) || latest.entry.transferStopped || !this.port.allowed(peer)) continue;
         await this.port.files.write(group, hash, bytes);
         return;
       }
@@ -120,7 +120,8 @@ export class GroupAttachments {
     if (frame.type === 'file-request') { void this.share(peer, frame); return; }
     const pending = this.pending.get(frame.request);
     if (!pending || pending.peer !== peer || pending.group !== frame.group || pending.hash !== frame.hash ||
-      pending.epoch !== frame.epoch || !this.entry(frame.group, frame.hash, peer, frame.epoch)) return;
+      pending.epoch !== frame.epoch || !this.entry(frame.group, frame.hash, peer, frame.epoch) ||
+      this.entry(frame.group,frame.hash)?.entry.transferStopped) return;
     if (frame.type === 'file-unavailable') { pending.finish(false); return; }
     if (frame.type !== 'file-part' || frame.index !== pending.offset / FILE_CHUNK_BYTES) return;
     const remaining = pending.bytes.length - pending.offset;
@@ -138,7 +139,7 @@ export class GroupAttachments {
 
   private async share(peer: string, frame: GroupFileFrame): Promise<void> {
     const { group, hash, epoch, request } = frame;
-    if (!this.entry(group, hash, peer, epoch)) return;
+    if (!this.entry(group, hash, peer, epoch) || this.entry(group,hash)?.entry.transferStopped) return;
     if (this.sharing.has(peer) || this.sharing.size >= CONCURRENT_TRANSFERS) {
       await this.port.transport.send(peer, { group, hash, epoch, request, type:'file-unavailable' }).catch(() => {});
       return;
@@ -152,7 +153,7 @@ export class GroupAttachments {
         await this.port.transport.send(peer, { group, hash, epoch, request, type:'file-unavailable' });
       if (!bytes) return;
       for (let offset = 0; offset < bytes.length; offset += FILE_CHUNK_BYTES) {
-        if (!this.entry(group, hash, peer, epoch)) break;
+        if (!this.entry(group, hash, peer, epoch) || this.entry(group,hash)?.entry.transferStopped) break;
         if (!offset) { stop = this.port.trackTransfer?.(group, hash); this.port.progress?.(group, hash, 0, true); }
         await this.port.transport.send(peer, { group, hash, epoch, request, type:'file-part', index:offset / FILE_CHUNK_BYTES,
           data:bytesToBase64(bytes.subarray(offset, offset + FILE_CHUNK_BYTES)) });
@@ -164,6 +165,10 @@ export class GroupAttachments {
 
   peerOffline(peer: string): void {
     for (const pending of this.pending.values()) if (pending.peer === peer) pending.finish(false);
+  }
+
+  cancel(group: string, hash: string): void {
+    for (const pending of this.pending.values()) if (pending.group===group && pending.hash===hash) pending.finish(false);
   }
 
   close(): void {

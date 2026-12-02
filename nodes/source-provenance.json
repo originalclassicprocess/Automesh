@@ -1,7 +1,7 @@
 {
   "repository": "originalclassicprocess/automesh-nodes",
-  "commit": "c170e5ca5065b0b1b04cafccdc661dec4406bd8e",
-  "version": "0.4.22",
+  "commit": "ce1639bdf642676669f5e425e2222b4410ebaac4",
+  "version": "0.4.23",
   "files": [
     {
       "path": ".github/CODEOWNERS",
@@ -288,6 +288,10 @@
       "sha256": "4f8e2fab215341b3969a162ea6a61f7916dfb533df1bc7e3d93d5d4fb134764b"
     },
     {
+      "path": "docs/RELEASE_0_4_23.md",
+      "sha256": "42416dad5b5e9f3a7fb471f823364317fe98ba09a8a5047dcc329b89af6fc117"
+    },
+    {
       "path": "docs/SERVER_NODE.md",
       "sha256": "a674fabcb38051e240bd998b39efd65283a3a6fe1d9703fe2a903d67eeaeac85"
     },
@@ -309,11 +313,11 @@
     },
     {
       "path": "package-lock.json",
-      "sha256": "dea95639de9c3a29dfe3c2188c1af18c289d8c055e6f7c77cf9d669609ded7db"
+      "sha256": "dc5ad88203bb89485d1a55aa0862359cc87b4b66e289e0aef7e3ee7a2273300e"
     },
     {
       "path": "package.json",
-      "sha256": "a9c4ed0bda45c20853295b2c489d95bc0ecbeda55bfa36743876586c38f3bd90"
+      "sha256": "b5ff2c822e8e495db22d8f9f66e8a3275c3aa7b31766334eb632f56392a0f1d2"
     },
     {
       "path": "packages/deployment/src/defaults.js",
@@ -377,7 +381,7 @@
     },
     {
       "path": "packages/runtime/package.json",
-      "sha256": "5cfe4c4f4221e9675f83f8ef9283d5d141137db6474bd2bf345b58684630df1a"
+      "sha256": "3641936bc71cdbe498e46be131134522488d320c1c0cd766878354d029743cec"
     },
     {
       "path": "packages/runtime/src/application.js",

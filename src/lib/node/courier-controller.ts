@@ -50,11 +50,12 @@ type Port = { address: string; identity: IdentityProvider; state(): CourierState
     status(ref: GroupNodeReference, peer: string, status: GroupNodeStatus): Promise<void>;
     receive(peer: string, frame: Extract<GroupFrame, { type:'message' }>, node: string): Promise<boolean>;
     shared?:{
-      posts():Iterable<GroupSharedPost>;eligible(ref:GroupNodeReference):boolean;
+      posts(includeStopped?:boolean):Iterable<GroupSharedPost>;eligible(ref:GroupNodeReference):boolean;
       receive(peer:string,job:CourierJob,node:string):Promise<{ref:GroupNodeReference;manifest?:AttachmentManifest}|undefined>;
       record(ref:GroupNodeReference,statuses:Record<string,GroupNodeStatus>,storage:NonNullable<GroupEntry['nodeStorage']>):Promise<void>;
       activity?(ref:GroupNodeReference,active:boolean):void;
       progress?(ref:GroupNodeReference,bytes:number):void;
+      canceling?(ref:GroupNodeReference,active:boolean):void;
     };
     files?: {
       progress?(ref: GroupNodeReference, bytes: number, uploading: boolean): void;
@@ -127,9 +128,9 @@ export class CourierController {
       identity:port.identity,address:port.address,active:()=>this.active,enabled:()=>port.state().enabled,node:()=>port.state().node,
       state:()=>port.state().sharedQueue??emptySharedQueue(),update:sharedQueue=>this.update({...port.state(),sharedQueue}),
       persist:()=>this.persist(),request:(path,body)=>this.request(path,body),pace:ms=>this.pace(ms),wake:()=>this.wake(),error:value=>port.error(value),
-      groups:{posts:()=>groups.shared!.posts(),eligible:ref=>groups.shared!.eligible(ref),
+      groups:{posts:includeStopped=>groups.shared!.posts(includeStopped),eligible:ref=>groups.shared!.eligible(ref),
         record:(ref,statuses,storage)=>groups.shared!.record(ref,statuses,storage),load:ref=>groups.files!.load(ref),activity:(ref,active)=>groups.shared!.activity?.(ref,active),
-        progress:(ref,bytes)=>groups.shared!.progress?.(ref,bytes)} });
+        progress:(ref,bytes)=>groups.shared!.progress?.(ref,bytes),canceling:(ref,active)=>groups.shared!.canceling?.(ref,active)} });
   }
   stop() { for(const [id,{peer}] of this.activities)this.activity(peer,id,undefined);this.active = false; this.abort.abort(); clearTimeout(this.timer); this.fileReplies.clear();for(const timer of this.directReplies.values())clearTimeout(timer);this.directReplies.clear(); }
   settled() { return Promise.allSettled([this.chain,...this.stockPolls.values(),...this.remotePolls.values(),...this.groupPolls.values(),this.cleanupRun]); }
@@ -487,6 +488,11 @@ export class CourierController {
     await this.pollReceipts();
     if (health.queueLifecycle === 'automesh-queue-v1') await this.pollOutcomes();
     if (health.queueLifecycle !== 'automesh-queue-v1') for (const job of [...this.port.state().pending]) if (job.body.expiresAt <= Date.now()) await this.finishQueue(job,'expired');
+    for(const id of this.port.state().canceling??[]){
+      const job=this.port.state().pending.find(job=>job.body.id===id);if(!job)continue;
+      const group=this.port.state().groupJobs?.[id];if(group)this.port.groups?.shared?.canceling?.(group,true);
+      try{await this.cancelStoredFile(job);}catch(error){this.current();this.port.error(deliveryIssueText(deliveryIssueForError(error,'node_unavailable'),error));this.wake();}
+    }
     this.prekeysSupported=health.prekeyProtocol===COURIER_PREKEY_PROTOCOL;
     this.routeNode = health.signalingEnabled === true || health.routes?.localInternet && health.routes.localInternet !== 'disabled' ? this.port.state().node!.address : '';
     if (!this.port.lanOnly?.() && health.routingProtocol === COURIER_ROUTE_PROTOCOL) {
@@ -551,6 +557,7 @@ export class CourierController {
     // and direct receipts afterwards rather than uploading a captured snapshot.
     // Skip stale reservations without recycling their one-time encryption keys.
     const uploadable = (job: CourierJob) => {
+      if(this.port.state().canceling?.includes(job.body.id))return false;
       const group = this.port.state().groupJobs?.[job.body.id];
       if (group) return this.port.groups?.eligible(group, job.body.to) === true;
       const c = this.port.chats().byPeer[job.body.to];
@@ -1017,19 +1024,27 @@ export class CourierController {
   private async finishQueue(job:CourierJob,status:'canceled'|'expired') {
     this.activity(job.body.to,job.body.id,undefined);
     const group = this.port.state().groupJobs?.[job.body.id];
-    if (group) await this.port.groups?.status(group, job.body.to, 'finished');
+    if (group) {await this.port.groups?.status(group, job.body.to, status);this.port.groups?.shared?.canceling?.(group,false);}
     else this.port.outcome?.(job.body.to,job.body.id,status);
     this.update(pruneCourierOutbox(this.port.state(), (_peer, id) => id === job.body.id));
     await this.persist(); this.uploaded.delete(job.body.id);
   }
   cancel(id:string) { return this.serial(async()=>{
     const job=this.port.state().pending.find(j=>j.body.id===id);
-    if(job) { this.activity(job.body.to,id,undefined);this.port.outcome?.(job.body.to,id,'canceling'); await this.persist(); await this.cancelStoredFile(job); }
+    if(job) { this.activity(job.body.to,id,undefined);
+      this.update({...this.port.state(),canceling:[...new Set([...(this.port.state().canceling??[]),id])]});
+      const group=this.port.state().groupJobs?.[id];if(group)this.port.groups?.shared?.canceling?.(group,true);
+      else this.port.outcome?.(job.body.to,id,'canceling');
+      await this.persist(); await this.cancelStoredFile(job); }
   }); }
   cancelFile(id:string) { return this.cancel(id); }
+  async cancelGroup(ref:GroupNodeReference) {
+    await this.serial(async()=>{await this.sharedOutbox?.cancel(ref);});
+    for(const [id,value]of Object.entries(this.port.state().groupJobs??{}))if(value.group===ref.group&&value.hash===ref.hash)await this.cancel(id);
+  }
   private async cancelStoredFile(job:CourierJob) {
     const result=await this.request('/outbox/cancel',{job});
-    if(result.status==='acknowledged') { await this.pollReceipts(); return; }
+    if(result.status==='acknowledged') { const group=this.port.state().groupJobs?.[job.body.id];await this.pollReceipts();if(group)this.port.groups?.shared?.canceling?.(group,false);return; }
     if(!['canceled','expired'].includes(result.status)) throw Error('courier_cancel_failed');
     await this.finishQueue(job,result.status);
   }
