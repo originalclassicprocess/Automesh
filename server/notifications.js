@@ -1,3 +1,4 @@
+import { createGroupNotifications, initializeGroupNotifications } from './group-notifications.js';
 import { createHash, randomBytes, webcrypto } from 'node:crypto';
 import { mkdirSync, chmodSync } from 'node:fs';
 import { homedir } from 'node:os';
@@ -56,6 +57,7 @@ export function createNotifications({ origin, directory, now = Date.now, send = 
   const provider = `${origin}/api/notifications`;
   let db, opening, timer, draining = false, stopped = false;
   const budgets = new Map();
+  const groups = createGroupNotifications({database:()=>db,now,budget,requireDevice,send,pushOptions,removeDevice});
   async function open() {
     if (!enabled || stopped) throw Error('notifications_unavailable');
     if (db) return;
@@ -79,6 +81,7 @@ export function createNotifications({ origin, directory, now = Date.now, send = 
           CREATE TABLE IF NOT EXISTS waiting(account TEXT NOT NULL,device TEXT NOT NULL,peer TEXT NOT NULL,token TEXT NOT NULL,expires INTEGER NOT NULL,PRIMARY KEY(account,device,peer));
           CREATE TABLE IF NOT EXISTS returns(account TEXT NOT NULL,device TEXT NOT NULL,peer TEXT NOT NULL,route TEXT NOT NULL,expires INTEGER NOT NULL,PRIMARY KEY(account,device,peer));
           CREATE INDEX IF NOT EXISTS due_jobs ON jobs(due,lease);`);
+        initializeGroupNotifications(candidate);
         candidate.exec('BEGIN IMMEDIATE');
         try {
           if (!candidate.prepare('SELECT value FROM config WHERE key=?').get('vapid')) candidate.prepare('INSERT INTO config VALUES(?,?)').run('vapid', JSON.stringify(webpush.generateVAPIDKeys()));
@@ -96,7 +99,8 @@ export function createNotifications({ origin, directory, now = Date.now, send = 
     const t = now();
     for (const table of ['devices','replay','jobs','waiting','returns','events']) db.prepare(`DELETE FROM ${table} WHERE expires<=?`).run(t);
     db.exec('DELETE FROM policies WHERE NOT EXISTS(SELECT 1 FROM devices WHERE devices.account=policies.account AND devices.device=policies.device)');
-    db.exec('DELETE FROM job_events WHERE NOT EXISTS(SELECT 1 FROM jobs WHERE jobs.id=job_events.id)');
+    groups.clean();
+    db.exec('DELETE FROM job_events WHERE NOT EXISTS(SELECT 1 FROM jobs WHERE jobs.id=job_events.id) AND NOT EXISTS(SELECT 1 FROM group_notification_jobs WHERE group_notification_jobs.id=job_events.id)');
     for (const [key, b] of budgets) if (b.until <= t) budgets.delete(key);
   }
   function budget(key, limit) {
@@ -105,7 +109,7 @@ export function createNotifications({ origin, directory, now = Date.now, send = 
     if (++b.n > limit) throw Error('notifications_rate');
   }
   function removeDevice(account, device) {
-    for (const table of ['devices','jobs','waiting','returns','policies']) db.prepare(`DELETE FROM ${table} WHERE account=? AND device=?`).run(account, device);
+    for (const table of ['devices','jobs','waiting','returns','policies','group_notification_policies','group_notification_jobs']) db.prepare(`DELETE FROM ${table} WHERE account=? AND device=?`).run(account, device);
   }
   function cancelWaiting(account, device, peer) {
     db.prepare('DELETE FROM waiting WHERE account=? AND device=? AND peer=?').run(account, device, peer);
@@ -133,6 +137,8 @@ export function createNotifications({ origin, directory, now = Date.now, send = 
   }
   async function execute(action, input) {
     const b = input.body;
+    const grouped=await groups.execute(action,input);
+    if(grouped!==undefined){void drain().catch(()=>{});return grouped;}
     if(action==='cancel'){
       if(!exact(b,['to','event'])||typeof b.to!=='string'||!token(b.event))throw Error('notifications_input');
       budget(`send:${input.account}`,60);
@@ -151,6 +157,7 @@ export function createNotifications({ origin, directory, now = Date.now, send = 
       requireDevice(input);if(!exact(b,[]))throw Error('notifications_input');
       db.prepare("UPDATE policies SET viewing='',visible_until=0 WHERE account=? AND device=?").run(input.account,input.device);
       db.prepare('UPDATE devices SET active=0 WHERE account=? AND device=?').run(input.account,input.device);
+      db.prepare('UPDATE group_notification_policies SET visible_until=0 WHERE account=? AND device=?').run(input.account,input.device);
       return {updated:true};
     }
     if(action==='policy'){
@@ -285,6 +292,7 @@ export function createNotifications({ origin, directory, now = Date.now, send = 
           else db.prepare('UPDATE jobs SET attempts=attempts+1,due=?,lease=0 WHERE id=?').run(now()+Math.min(300000,15000*2**job.attempts),job.id);
         }
       }
+      await groups.drain();
     } finally { draining=false; }
   }
   async function handle(request,response,pathname) {

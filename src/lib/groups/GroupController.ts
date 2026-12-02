@@ -3,7 +3,7 @@ import { bytesToHex } from '$lib/message/encoding';
 import { COURIER_TTL } from '$lib/node/courier-protocol.js';
 import type { IdentityProvider } from '$lib/identity/identity';
 import { acceptGroupWelcome, createGroupKey, decryptGroupPost, encryptGroupPost, establishGroup, groupPacketHash,
-  signGroupProfile, signGroupReceipt, signGroupWelcome, validateJoinKey, verifyGroupProfile, verifyGroupReceipt, verifyGroupWelcome } from './mls';
+  signGroupNotification, verifyGroupNotification, signGroupProfile, signGroupReceipt, signGroupWelcome, validateJoinKey, verifyGroupProfile, verifyGroupReceipt, verifyGroupWelcome } from './mls';
 import { GroupMembership } from './GroupMembership';
 import { GroupAttachments, type GroupFilePayload, type GroupFileStore, type StagedGroupFile } from './attachments';
 import { createGroupFileKey, createGroupSeal, groupNodeManifest, validGroupSealFor, type GroupSharedPost, type GroupNodeSeal } from './node-object';
@@ -34,6 +34,7 @@ type GroupPort = {
   active(): boolean;
   contact(peer: string): boolean;
   allowed(peer: string): boolean;
+  notificationRoute?(peer:string,route:import('$lib/notifications/state').NotificationRoute):Promise<void>;
   nickname?(): string;
   readsEnabled?(): boolean;
   nodeEnabled?(): boolean;
@@ -205,7 +206,13 @@ export class GroupController {
     });
   }
 
-  async send(id: string, text: string, replyTo?: string, attachment?: GroupFilePayload, mentions?: GroupMention[], forwarded = false) {
+  async sendNotificationRoute(group:string,peer:string,route:import('$lib/notifications/state').NotificationRoute){
+    const room=this.room(group);
+    if(!this.port.active()||!room?.mls||room.departed||room.leaving||!room.members.includes(peer)||peer===this.port.self||!this.port.allowed(peer))return;
+    await this.deliver(peer,await signGroupNotification(group,epochOf(room),this.port.self,route,this.port.identity));
+  }
+
+  async send(id: string, text: string, replyTo?: string, attachment?: GroupFilePayload, mentions?: GroupMention[], forwarded = false, packRequest?: {id:string;name:string}) {
     return this.run(async () => {
       const room = this.room(id);
       if (attachment && (!this.attachments || attachment.bytes.length > MAX_FILE_BYTES)) throw new Error('group_file_unavailable');
@@ -224,7 +231,7 @@ export class GroupController {
         ? await createGroupFileKey(room,file,attachment.bytes,this.port.self) : undefined;
       const post = { id:postId, from:this.port.self, text:trimmedText || file?.name || '', sentAt:Date.now(), replyTo,
         ...(after.length ? { after } : {}),
-        ...(forwarded ? { forwarded:true as const } : {}),
+        ...(forwarded ? { forwarded:true as const } : {}), ...(packRequest ? {packRequest} : {}),
         ...(file ? { file } : {}), ...(nodeFile?{nodeFile}:{}), ...(moved?.length ? { mentions:moved } : {}) };
       if (!room?.mls || (room.plan && !room.plan.key) || room.leaving || !validPost(post)) throw new Error('group_message_unavailable');
       if (replyTo !== undefined && !room.entries.some(entry => entry.id === replyTo)) throw new Error('group_reply_unavailable');
@@ -308,7 +315,7 @@ export class GroupController {
       const removed=room.entries.filter(entry=>selected.has(entry.id)).map(entry=>entry.hash);
       for (const hash of removed) this.attachments?.cancel(group,hash);
       await this.save({ ...room, entries:room.entries.map(entry => selected.has(entry.id) ? {
-        ...entry,hidden:true,transferStopped:true,text:'Сообщение удалено',file:undefined,nodeFile:undefined,
+        ...entry,hidden:true,transferStopped:true,text:'Сообщение удалено',file:undefined,nodeFile:undefined,packRequest:undefined,
         fileRequested:undefined,fileReady:undefined,fileNode:undefined,mentions:undefined,replyTo:undefined,
       } : entry) },undefined,false,removed);
     });
@@ -788,6 +795,10 @@ export class GroupController {
     }
     return this.run<void | true>(async () => {
       const room = this.room(frame.group);
+      if(frame.type==='notification-route'){
+        if(room?.mls&&!room.departed&&!room.leaving&&room.members.includes(peer)&&frame.by===peer&&frame.epoch===epochOf(room)&&await verifyGroupNotification(frame))await this.port.notificationRoute?.(peer,frame.route);
+        return;
+      }
       if (isMembershipFrame(frame)) {
         await this.membership.receive(room, peer, frame);
         return;

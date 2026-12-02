@@ -456,6 +456,13 @@ describe('experimental closed MLS groups', () => {
     offline.delete(c);
     at(c).peerOnline(a);
     await roster([a,c], 4);
+    for (const peer of [a,c]) {
+      expect(room(peer).membershipEvents).toEqual(expect.arrayContaining([
+        expect.objectContaining({kind:'added',actor:a,target:d,epoch:2}),
+        expect.objectContaining({kind:'removed',actor:a,target:b,epoch:3}),
+        expect.objectContaining({kind:'left',target:d,epoch:4}),
+      ]));
+    }
 
     await at(a).invite(group, b);
     await wait(() => expect(room(b).offer?.target).toBe(b));
@@ -501,6 +508,10 @@ describe('experimental closed MLS groups', () => {
     offline.delete(b);
     at(b).peerOnline(c);
     await roster([c,b], 8);
+    const notices=room(b).membershipEvents!;
+    expect(notices).toEqual(expect.arrayContaining([expect.objectContaining({kind:'added',target:e,epoch:7}),expect.objectContaining({kind:'left',target:e,epoch:8})]));
+    expect(new Set(notices.map(event=>event.id)).size).toBe(notices.length);
+    expect(restoreGroups(structuredClone([room(b)]))[0].membershipEvents).toEqual(notices);
     const replayed = traces.slice(reconnect).flatMap(({ from, to, frame }) =>
       from === c && to === b && frame.type === 'group-commit' ? [frame.epoch] : []);
     expect([...new Set(replayed)]).toEqual([6,7]);

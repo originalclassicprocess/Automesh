@@ -13,7 +13,7 @@ import type { IdentityProvider } from '$lib/identity/identity';
 import { buildP256PKCS8 } from '$lib/identity/pkcs8';
 import { bytesToHex } from '$lib/message/encoding';
 import { GROUP_KEY_GENERATIONS, GROUP_KEY_HISTORY, encodedMls, groupMembers, parseGroupProfile, uuid, type GroupCommit, type GroupLeave, type GroupOffer, type GroupPlan, type GroupProfile, type GroupProof, type GroupReady, type GroupReceipt } from './protocol';
-import { epochOf, groupFileOffer, groupPredecessors, groupTimestamp, validPost, type GroupEntry, type GroupKeyDraft, type GroupPost, type GroupRoom } from './storage';
+import { epochOf, groupPackRequest, groupFileOffer, groupPredecessors, groupTimestamp, validPost, type GroupEntry, type GroupKeyDraft, type GroupPost, type GroupRoom } from './storage';
 import { parseGroupMentions } from './mentions';
 import { parseGroupAction } from './actions';
 import { parseGroupFileKey } from './node-object';
@@ -310,6 +310,8 @@ export async function groupPacketHash(packet: string): Promise<string> {
   return bytesToHex(new Uint8Array(await crypto.subtle.digest('SHA-256', bytes(packet))));
 }
 
+const packRequestProof = (group:string, epoch:number, post:GroupPost) => encode(['Automesh group pack request v1',group,epoch,post.id,post.from,post.packRequest]);
+
 export async function encryptGroupPost(room: GroupRoom, post: GroupPost, identity: IdentityProvider, profile?: GroupProfile) {
   const key = bytesToBase64(await identity.getPublicKeyBytes());
   // The original author proof keeps messages readable on older clients.
@@ -322,8 +324,9 @@ export async function encryptGroupPost(room: GroupRoom, post: GroupPost, identit
   const mentionSignature = post.mentions?.length ? bytesToBase64(await identity.sign(mentionProof(room.id, epochOf(room), post))) : undefined;
   const orderSignature = post.after?.length || post.forwarded ? bytesToBase64(await identity.sign(orderProof(room.id, epochOf(room), post))) : undefined;
   const actionSignature = post.action && bytesToBase64(await identity.sign(actionProof(room.id, epochOf(room), post)));
+  const packRequestSignature = post.packRequest && bytesToBase64(await identity.sign(packRequestProof(room.id,epochOf(room),post)));
   const extension = profile && { nickname:profile.nickname, revision:profile.revision, signature:profile.signature };
-  const result = await createApplicationMessage(loadState(room), encode({ ...post, key, signature, timeSignature, replySignature, epochSignature, fileSignature, fileKeySignature, mentionSignature, orderSignature, actionSignature, profile:extension }), await cryptoSuite());
+  const result = await createApplicationMessage(loadState(room), encode({ ...post, key, signature, timeSignature, replySignature, epochSignature, fileSignature, fileKeySignature, mentionSignature, orderSignature, actionSignature, packRequestSignature, profile:extension }), await cryptoSuite());
   result.consumed.forEach(zeroOutUint8Array);
   const packet = bytesToBase64(encodeMlsMessage({ wireformat:'mls_private_message', version:'mls10', privateMessage:result.privateMessage }));
   if (!encodedMls(packet, 8192)) throw new Error('group_text_too_long');
@@ -355,10 +358,10 @@ export async function decryptGroupPost(room: GroupRoom, packet: string, hash: st
     const leaf = receiver.ratchetTree[leafToNodeIndex(toLeafIndex(sender.leafIndex))];
     const post = JSON.parse(decoder.decode(content.applicationData)) as Partial<GroupPost & {
       key: string; signature: string; timeSignature: string; replySignature: string; epochSignature: string; fileSignature: string;
-      mentionSignature: string; orderSignature: string; actionSignature: string; fileKeySignature:string; profile: Partial<GroupProfile>;
+      mentionSignature: string; orderSignature: string; actionSignature: string; fileKeySignature:string; packRequestSignature:string; profile: Partial<GroupProfile>;
     }> | null;
     const { key, signature, timeSignature, replySignature, epochSignature, fileSignature, mentionSignature,
-      orderSignature, actionSignature, fileKeySignature, profile:profileProof } = post ?? {};
+      orderSignature, actionSignature, fileKeySignature, packRequestSignature, profile:profileProof } = post ?? {};
     // The authenticated MLS sender must match the author even for a legacy
     // post. A carrier forwards the original packet and never becomes its author.
     if (!validPost(post) || leaf?.nodeType !== 'leaf' || credentialProof(leaf.leaf.credential).peer !== post.from ||
@@ -389,7 +392,10 @@ export async function decryptGroupPost(room: GroupRoom, packet: string, hash: st
     if(post.nodeFile && (!file || !nodeFile || !signedEpoch || !await verify(post.from,key,fileKeySignature,fileKeyProof(room.id,epoch,post))))
       throw Error('group_invalid_file_key');
     const profile = profileProof && parseGroupProfile({ ...profileProof, by:post.from, publicKey:key });
+    const packRequest = groupPackRequest(post.packRequest);
+    if (packRequest && (!signedEpoch || !await verify(post.from,key,packRequestSignature,packRequestProof(room.id,epoch,post)))) throw Error('group_invalid_pack_request');
     const entry = { id:post.id, from:post.from, text:post.text, sentAt, replyTo, packet, hash, epoch, audience,
+      ...(packRequest ? {packRequest} : {}),
       ...(validContext && predecessors?.length ? { after:predecessors } : {}),
       ...(validContext && post.forwarded === true ? { forwarded:true as const } : {}),
       ...(file ? { file } : {}), ...(nodeFile?{nodeFile}:{}), ...(mentions.length ? { mentions } : {}), ...(action ? { action } : {}) };
@@ -402,4 +408,11 @@ export async function decryptGroupPost(room: GroupRoom, packet: string, hash: st
     if (content.contentType === 'application') content.applicationData.fill(0);
     result.consumed.forEach(zeroOutUint8Array);
   }
+}
+
+export async function signGroupNotification(group:string,epoch:number,by:string,route:import('$lib/notifications/state').NotificationRoute,identity:IdentityProvider){
+  return {type:'notification-route' as const,group,epoch,by,route,proof:await signProof(identity,encode(['Automesh group notification route v1',group,epoch,by,route]))};
+}
+export function verifyGroupNotification(frame:Extract<import('./protocol').GroupFrame,{type:'notification-route'}>){
+  return verify(frame.by,frame.proof.publicKey,frame.proof.signature,encode(['Automesh group notification route v1',frame.group,frame.epoch,frame.by,frame.route]));
 }

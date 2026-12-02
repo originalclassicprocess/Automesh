@@ -8,6 +8,13 @@ function worker(){const listeners={},shown=[],opened=[],messages=[];let focused=
   return {self,shown,opened,messages,dispatch,get focused(){return focused;}};
 }
 describe('notification worker without unlocked account access',()=>{
+  it('uses the same quiet group tag for local/push alerts and never exposes supplied names or text',async()=>{
+    const w=worker();
+    await w.dispatch('push',{data:{json:()=>({protocol:'automesh-notifications-v1',kind:'group-mention',locale:'ru',text:'PRIVATE TEXT',groupName:'PRIVATE NAME'})}});
+    expect(w.shown[0].options.body).toContain('упомянули');expect(w.shown[0].options.tag).toBe('automesh-group-message');
+    await w.dispatch('message',{source:{url:'https://automesh.online/'},data:{type:'automesh-local-message',locale:'en',group:true,mention:false}});
+    expect(w.shown[1].options.tag).toBe(w.shown[0].options.tag);expect(w.shown[1].options.renotify).toBe(false);expect(JSON.stringify(w.shown)).not.toContain('PRIVATE');
+  });
   it('describes a node-less pending send as an attempt, without claiming the file is ready',async()=>{const w=worker();await w.dispatch('push',{data:{json:()=>({protocol:'automesh-notifications-v1',kind:'attempt',locale:'ru'})}});expect(w.shown[0].options.body).toContain('пытается отправить');expect(w.shown[0].options.body).not.toContain('есть новые');});
   it('shows generic localized notifications and never trusts URLs/content from push payloads',async()=>{const w=worker();await w.dispatch('push',{data:{json:()=>({protocol:'automesh-notifications-v1',kind:'return',locale:'ru',url:'https://evil.org',text:'private'})}});expect(w.shown[0].options.body).toContain('Собеседник готов');expect(JSON.stringify(w.shown)).not.toContain('private');await w.dispatch('notificationclick',{notification:{close(){}}});expect(w.focused).toBe(1);expect(w.opened).toEqual([]);expect(w.messages).toEqual([{type:'automesh-notification-open'}]);});
   it('still displays a safe visible notification for missing/malformed push data',async()=>{const w=worker();await w.dispatch('push',{data:{json(){throw Error('invalid');}}});expect(w.shown[0].options.body).toBe('You have new messages in Automesh.');});

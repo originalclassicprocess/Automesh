@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { onDestroy, onMount, tick, untrack } from 'svelte';
+  import { onDestroy, onMount, tick, untrack, type Snippet } from 'svelte';
   import { tr as i18n, locale } from '$lib/i18n/language';
   import CompactDialog from '$lib/application/CompactDialog.svelte';
   import Avatar from '$lib/chat/Avatar.svelte';
@@ -28,6 +28,8 @@
   import type { MediaAsset, MediaLibrary, StickerPack } from '$lib/chat/media-library';
   import GroupAttachmentCard from './GroupAttachmentCard.svelte';
   import MediaViewer from '$lib/chat/MediaViewer.svelte';
+  import { installedStickerPack, stickerView } from '$lib/chat/sticker-view';
+  import { isStickerPackFile } from '$lib/chat/sticker-pack';
   import { inlineMediaFor } from '$lib/chat/media-preview';
   import type { PreparedPack } from '$lib/chat/sticker-pack';
   import type { createChatScroll } from '$lib/chat/chat-scroll';
@@ -37,12 +39,13 @@
   import { groupChronology, groupEntryUnread, type GroupComposerDraft, type GroupEntry, type GroupRoom } from './storage';
   import { groupChatEntry, groupDelivery, groupRecipients, groupTransferEntry, type GroupDeliveryPhase } from './presentation';
   import { groupMessageControls } from './message-controls';
+  import { membershipEventSlots, type MembershipEvent } from './membership-events';
   import { editGroupMentions, groupMentionParts, mentionQuery, moveGroupMentions, type GroupMention, type MentionEdit } from './mentions';
 
   let { room, self, name, photo, connected, searching, deliveryPhase, fileProgress = () => undefined, blocked, welcomeFailed, contacts, invite, exclude, leave, trackReads, markRead, scroll, jump, accept, send,
-    library, loadSticker, manageStickers, sendSticker, autoplay, loadAttachment, obtainAttachment, saveAttachment, previewPack, openPack, saveMedia,
-    canRequestPack, requestPack, canMention, openProfile, forward, forwardDone, hide, stop, retry, update, saveDraft, sync, direct, back }: {
-    room: GroupRoom; self: string; name(peer: string): string; photo(peer: string): string;
+    notificationControls, library, loadSticker, manageStickers, sendSticker, autoplay, loadAttachment, obtainAttachment, saveAttachment, previewPack, openPack, saveMedia,
+    canRequestPack, requestPack, answerPack, canMention, openProfile, forward, forwardDone, hide, stop, retry, update, saveDraft, sync, direct, back }: {
+    notificationControls?:Snippet; room: GroupRoom; self: string; name(peer: string): string; photo(peer: string): string;
     connected: ReadonlySet<string>; blocked: boolean; welcomeFailed: boolean;
     searching: ReadonlySet<string>; deliveryPhase(hash: string): GroupDeliveryPhase | undefined;
     fileProgress?(hash: string): FileProgress | undefined;
@@ -59,7 +62,7 @@
     previewPack(entry: GroupEntry): Promise<PreparedPack>;
     openPack(entry: GroupEntry): void;
     saveMedia(entry: GroupEntry): Promise<string>;
-    canRequestPack(entry: GroupEntry): boolean;
+    answerPack(entry:GroupEntry):Promise<void>; canRequestPack(entry: GroupEntry): boolean;
     requestPack(entry: GroupEntry): Promise<string>;
     openProfile(peer: string): void;
     forward(entries: GroupEntry[]): void;
@@ -176,6 +179,7 @@
   let historyStart = $state(untrack(initialHistoryStart)), loadingHistory = $state(false);
   const historyOffset = $derived(Math.max(0, timeline.findIndex(entry => entry.id === historyStart)));
   const rendered = $derived(timeline.slice(historyOffset));
+  const systemSlots = $derived(membershipEventSlots(room.membershipEvents ?? [],timeline,historyOffset));
   async function loadOlder() {
     if (!historyOffset || loadingHistory) return;
     const restore = scroll.checkpoint();
@@ -571,6 +575,19 @@
     finally { busy = false; }
   }
 </script>
+{#snippet systemEvent(event:MembershipEvent)}
+  <div class="group-system-event" data-membership-event={event.id}>
+    {#if event.kind === 'left'}
+      <button onclick={() => openProfile(event.target)}>{event.target === self ? $i18n.text('Вы') : event.targetName || name(event.target)}</button>
+      <span>{$i18n.text('вышел(-ла) из группы')}</span>
+    {:else}
+      <button onclick={() => openProfile(event.actor)}>{event.actor === self ? $i18n.text('Вы') : event.actorName || name(event.actor)}</button>
+      <span>{$i18n.text(event.kind === 'added' ? 'добавил(а) в группу' : 'удалил(а) из группы')}</span>
+      <button onclick={() => openProfile(event.target)}>{event.target === self ? $i18n.text('Вы') : event.targetName || name(event.target)}</button>
+    {/if}
+  </div>
+{/snippet}
+
 
 <svelte:window onfocus={queueRead} />
 <svelte:document onvisibilitychange={queueRead} />
@@ -589,6 +606,7 @@
   {:else}
     <div class="peer-heading">{@render groupHeading()}</div>
   {/if}
+  {#if notificationControls}{@render notificationControls()}{/if}
   {#if !links}
     <button type="button" class="select-messages-button" onclick={direct} disabled={blocked}
       title={$i18n.text('Прямое подключение')} aria-label={$i18n.text('Прямое подключение')}><ChatIcon name="qr" /></button>
@@ -655,6 +673,7 @@
         {#if sent && (localIndex === 0 || dates[i] !== dates[i - 1])}
           <HistoryDivider timestamp={message.sentAt} />
         {/if}
+        {#each systemSlots.get(message.id) ?? [] as event (event.id)}{@render systemEvent(event)}{/each}
         <div data-chat-message-id={message.id} use:observeRead={message}>
           <MessageCard outgoing={message.from === self} preview={message.text} highlighted={highlighted === message.id}
             sticker={message.file?.details?.media?.kind === 'sticker'} {selecting}
@@ -717,6 +736,11 @@
                 {:else}<MessageText text={part.text} largeEmoji={false} />{/if}
               {/each}
             {:else if !message.file || message.text !== message.file.name}<MessageText text={message.text} />{/if}
+            {#if message.packRequest && message.from !== self}
+              {@const availablePack = installedStickerPack(library, message.packRequest.id)}
+              {@const answered = timeline.some(entry => entry.from === self && entry.replyTo === message.id && entry.file && isStickerPackFile(entry.file.name))}
+              {#if availablePack}<button disabled={busy || blocked || !canCompose || answered} onclick={() => void act(() => answerPack(message))}>{$i18n.text(answered ? 'Набор уже отправлен' : 'Отправить набор')}</button>{/if}
+            {/if}
             {#if edits.has(message.id)}<small class="edit-note">{$i18n.text('изменено')}</small>{/if}
             <div class="message-actions">
               {#if messageReactions}<MessageReactions reactions={messageReactions} {self} disabled={!canCompose}
@@ -728,7 +752,8 @@
             </div>
           </MessageCard>
         </div>
-      {:else}<p class="empty">{$i18n.text('Пока нет сообщений.')}</p>{/each}
+      {:else}{#if !room.membershipEvents?.length}<p class="empty">{$i18n.text('Пока нет сообщений.')}</p>{/if}{/each}
+      {#each systemSlots.get('') ?? [] as event (event.id)}{@render systemEvent(event)}{/each}
     {:else}
       <div class="join-state">
         {#if room.owner === self}
@@ -830,10 +855,15 @@
   <MediaViewer id={galleryEntry.id} name={galleryEntry.file.name} kind={inlineMediaFor(galleryEntry.file)?.kind === 'video' ? 'video' : 'image'}
     fileInfo={{size:galleryEntry.file.size,mime:galleryEntry.file.mime,timestamp:galleryEntry.sentAt ?? 0,
       sender:galleryEntry.from === self ? 'Вы' : name(galleryEntry.from),senderAddress:galleryEntry.from}}
-    sticker={galleryEntry.file.details?.media?.kind === 'sticker' ? {
-      packName:galleryEntry.file.details.media.packName, canRequest:canRequestPack(galleryEntry)
-    } : undefined}
-    onStickerAction={action => action === 'request' ? requestPack(galleryEntry) : saveMedia(galleryEntry)} url={galleryUrl} failed={galleryFailed}
+    sticker={galleryEntry.file.details?.media?.kind === 'sticker' ? stickerView(library, galleryEntry.file.sha256,
+      galleryEntry.file.details.media, galleryEntry.from !== self && canCompose,
+      timeline.some(entry => entry.from === self && entry.packRequest?.id === galleryEntry.file!.details!.media!.packId)) : undefined}
+    onStickerAction={async action => {
+      const entry = galleryEntry;
+      if (action === 'request') return requestPack(entry);
+      if (action === 'save') return saveMedia(entry);
+      galleryId = ''; await tick(); await openPack(entry); return '';
+    }} url={galleryUrl} failed={galleryFailed}
     index={galleryIndex} count={gallery.length} onMove={direction => galleryId = gallery[(galleryIndex + direction + gallery.length) % gallery.length].id}
     onClose={() => galleryId = ''} onAction={action => void galleryAction(action)}
     canReply={canCompose} actionsDisabled={blocked} />
@@ -1033,6 +1063,11 @@
 {#if editDraft}<EditMessageDialog text={editDraft.text} onSave={saveEdit} onClose={() => { editDraft = undefined; queueRead(); }} />{/if}
 
 <style>
+  .group-heading { flex-wrap:wrap; }
+  @media(max-width:480px){.group-heading .peer-heading{flex-basis:calc(100% - 110px);min-width:90px;}}
+  .group-system-event { color:var(--muted); font-size:12px; text-align:center; margin:10px auto; padding:2px 8px; max-width:100%; overflow-wrap:anywhere; }
+  .group-system-event button { display:inline; color:inherit; font:inherit; text-decoration:underline; text-underline-offset:2px; min-height:0; max-width:100%; padding:0 2px; border:0; border-radius:0; background:none; vertical-align:baseline; overflow-wrap:anywhere; }
+  .group-system-event span { padding:0 2px; }
   .cancel-summary{overflow-wrap:anywhere;min-width:0}
   .group-pins { display:flex; align-items:center; gap:7px; flex:none; text-align:start; min-width:0; min-height:36px; padding:4px 9px; color:var(--accent); }
   .group-pins-label { min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }

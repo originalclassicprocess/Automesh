@@ -1,3 +1,6 @@
+import type { GroupRoom } from '$lib/groups/storage';
+import { notificationGroups, groupNotificationCandidates } from './groups';
+import { groupNotificationKey } from './state';
 import type { IdentityProvider } from '../identity/identity';
 import type { ChatEntry, SessionChats } from '../chat/session-chats';
 import { localOutgoing } from '../application/delivery-work';
@@ -39,6 +42,8 @@ export interface NotificationPort {
   sendRoute(peer:string,route:NotificationRoute):Promise<void>;
   connected(peer:string):boolean;
   subscription(provider:string,key?:string):Promise<PushSubscription | null>;
+  groups?():readonly GroupRoom[];
+  sendGroupRoute?(group:string,peer:string,route:NotificationRoute):Promise<void>;
   viewing?():string;
   permission?():NotificationPermission|'unsupported';
   request?:typeof fetch;
@@ -59,6 +64,8 @@ export class NotificationController {
   private returnPublished=new Map<string,number>();
   private reminding=new Set<string>();
   private ownRoute:NotificationRoute | null=null;
+  private groupPolicyValue='';private groupPolicyAt=0;
+  private groupNotified=new Map<string,{id:string;at:number;kind:string}>();
   private policyValue='';
   private policyAt=0;
   private policyProvider='';
@@ -90,7 +97,7 @@ export class NotificationController {
     await this.call(provider,'register',{subscription:{endpoint:serialized.endpoint,keys:serialized.keys},allowed,locale:this.o.locale(),node});
     if (!this.current()) return;
     this.registered=value;this.registeredAt=Date.now();
-    this.policyValue='';
+    this.policyValue='';this.groupPolicyValue='';
     const last=this.ownRoute;
     if(!last || last.provider!==provider || !last.enabled || last.hasNode!==node)this.ownRoute={provider,device:this.o.device,updatedAt:Date.now(),enabled:true,hasNode:node};
     this.o.status?.('notification_enabled');
@@ -141,13 +148,28 @@ export class NotificationController {
     const muted=Object.fromEntries(Object.entries(this.o.state().muted??{}).filter(([peer,t])=>this.allowed().includes(peer)&&(t===-1||t>Date.now())));
     const viewing=this.o.viewing?.()??'';
     const body={muted,viewing:this.allowed().includes(viewing)?viewing:''},value=JSON.stringify(body);
-    if(!force&&value===this.policyValue&&(!body.viewing||Date.now()-this.policyAt<10000))return;
+    if(!force&&value===this.policyValue&&(!body.viewing||Date.now()-this.policyAt<10000)){await this.sendGroupPolicy(force);return;}
     const response=await this.call(this.provider(),'policy',body);
     if(response.updated!==true)throw Error('notification_policy_pending');
     if(!this.current())return;
     this.policyValue=value;this.policyAt=Date.now();
     this.policyProvider=this.provider();
+    await this.sendGroupPolicy(force);
     this.o.status?.('notification_enabled');
+  }
+  private async sendGroupPolicy(force=false){
+    if(!this.o.groups)return;
+    const state=this.o.state(),viewing=this.o.viewing?.()??'';
+    const groups=notificationGroups(this.o.groups(),this.o.account).map(room=>({id:room.id,members:room.members.filter(peer=>peer!==this.o.account),muted:state.muted?.[groupNotificationKey(room.id)]??0,mentions:state.groupModes?.[room.id]==='mentions',viewing:viewing===groupNotificationKey(room.id)}));
+    const value=JSON.stringify(groups);
+    if(!force&&value===this.groupPolicyValue&&(!groups.some(g=>g.viewing)||Date.now()-this.groupPolicyAt<10000))return;
+    const result=await this.call(this.provider(),'group-policy',{groups});if(result.updated!==true)throw Error('notification_policy_pending');
+    if(this.current()){this.groupPolicyValue=value;this.groupPolicyAt=Date.now();}
+  }
+  async groupMode(group:string,mentions:boolean):Promise<boolean>{
+    const modes={...this.o.state().groupModes};if(mentions)modes[group]='mentions';else delete modes[group];
+    if(!this.o.groups?.().some(room=>room.id===group)||!await this.o.save({...this.o.state(),groupModes:modes}))throw Error('notification_storage');
+    if(!this.o.state().enabled)return true;try{await this.syncPolicy(true);return true;}catch{this.o.status?.('notification_policy_pending');return false;}
   }
   nodeChanged() {
     if(this.current() && this.o.state().enabled && this.o.hasNode())void this.call(this.provider(),'ready',{node:true}).catch(()=>{});
@@ -189,6 +211,15 @@ export class NotificationController {
       try {await this.o.sendRoute(p,route);} catch {this.announced.delete(p);}
       if(!this.current())return;
     }
+    for(const room of notificationGroups(this.o.groups?.()??[],this.o.account))for(const member of room.members){
+      if(member===this.o.account||!this.o.connected(member)||peer&&peer!==member)continue;
+      const key=`group:${room.id}:${room.epoch??1}:${member}`,last=this.announced.get(key);
+      if(last?.value===value&&Date.now()-last.at<60000)continue;
+      this.announced.set(key,{value,at:Date.now()});
+      try{await this.o.sendGroupRoute?.(room.id,member,route);}catch{this.announced.delete(key);}
+      if(!this.current())return;
+    }
+
   }
   async tick(force=false) {
     if(!this.current())return;
@@ -205,9 +236,26 @@ export class NotificationController {
         else {await this.register(subscription);try{await this.syncPolicy();}catch{this.o.status?.('notification_policy_pending');}await this.publish();await this.ready();}
       } catch {if(this.current())this.o.status?.('notification_unavailable');}
       await this.wakePeers();
+      await this.wakeGroups();
     } catch {if(this.current())this.o.status?.('notification_unavailable');}
     finally {this.busy=false;if(this.rerun){this.rerun=false;if(this.current())void this.tick(true);}}
   }
+  private async wakeGroups(){
+    if(!this.o.groups)return;
+    for(const entry of groupNotificationCandidates(this.o.groups(),this.o.account).slice(0,32)){
+      if(!this.current())return;
+      const key=entry.group+':'+entry.peer,prior=this.groupNotified.get(key);
+      if(prior&&(prior.id===entry.id&&prior.kind===entry.kind||Date.now()-prior.at<15000))continue;
+      if(entry.kind==='cancel'&&!prior)continue;
+      this.groupNotified.set(key,{id:entry.id,at:Date.now(),kind:entry.kind});
+      const providers=[...new Set([...(this.o.state().peers[entry.peer]??[]).filter(route=>route.enabled).map(route=>route.provider),this.o.defaultProvider])].slice(0,4);
+      const event=encode(new Uint8Array(await crypto.subtle.digest('SHA-256',new TextEncoder().encode(`${NOTIFICATION_PROTOCOL}:group:${this.o.account}:${entry.group}:${entry.peer}:${entry.id}`))));
+      let accepted=false;
+      for(const provider of providers)if(providerUrl(provider,new URL(this.o.defaultProvider).origin))try{await this.call(provider,'group-notify',{to:entry.peer,group:entry.group,event,mention:entry.mention,kind:entry.kind});accepted=true;}catch{/* The encrypted delivery pipeline is independent. */}
+      if(!accepted)this.groupNotified.set(key,{id:'',at:Date.now(),kind:entry.kind});
+    }
+  }
+
   async remindSender(peer:string):Promise<number>{
     const c=this.o.chats().byPeer[peer];
     if(!this.current()||!this.o.state().enabled||!c||c.contact!=='accepted'||this.o.hasNode()||
@@ -283,15 +331,16 @@ export class NotificationController {
   }
 }
 
+const workerUpdates=new Map<string,number>();
 async function notificationScope(provider:string) {
   const digest=encode(new Uint8Array(await crypto.subtle.digest('SHA-256',new TextEncoder().encode(provider)))).slice(0,24);
   return `/notifications/${digest}/`;
 }
-export async function showIncomingNotification(provider:string,locale:'ru'|'en'):Promise<void> {
+export async function showIncomingNotification(provider:string,locale:'ru'|'en',group?:{mention:boolean}):Promise<void> {
   if(!('serviceWorker'in navigator) || !('Notification'in window) || Notification.permission!=='granted')return;
   const scope=await notificationScope(provider),registration=await navigator.serviceWorker.getRegistration(scope);
   if(registration?.scope!==new URL(scope,location.origin).href)return;
-  registration.active?.postMessage({type:'automesh-local-message',locale});
+  registration.active?.postMessage({type:'automesh-local-message',locale,...(group?{group:true,mention:group.mention}:{})});
 }
 export async function browserSubscription(provider:string,key?:string):Promise<PushSubscription | null> {
   if(!('serviceWorker'in navigator) || !('PushManager'in window) || !('Notification'in window) || Notification.permission!=='granted')return null;
@@ -309,6 +358,7 @@ export async function browserSubscription(provider:string,key?:string):Promise<P
     });
   }
   if(!registration)return null;
+  if(typeof registration.update==='function'&&Date.now()-(workerUpdates.get(scope)??0)>3600000){workerUpdates.set(scope,Date.now());void registration.update().catch(()=>{});}
   const subscription=await registration.pushManager.getSubscription();
   if(subscription)return subscription;
   return key ? registration.pushManager.subscribe({userVisibleOnly:true,applicationServerKey:decode(key)}) : null;

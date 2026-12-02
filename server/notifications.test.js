@@ -27,6 +27,41 @@ async function fixture(options={}){
   return {service,sent,call,register,origin,settle,advance:n=>{t+=n;},time:()=>t};
 }
 describe('isolated Web Push provider',()=>{
+  it('authorizes group push separately from contacts, deduplicates events, and revokes a departed member',async()=>{
+    const f=await fixture(),a=await person(),b=await person(),outsider=await person(),group=webcrypto.randomUUID();
+    await f.register(b,[]);
+    expect((await f.call(b,'group-policy',{groups:[{id:group,members:[a.account],muted:0,mentions:false,viewing:false}]})).status).toBe(200);
+    const body={to:b.account,group,event:token(),mention:false,kind:'message'};
+    await f.call(outsider,'group-notify',body);await f.call(a,'group-notify',{...body,group:webcrypto.randomUUID()});await f.settle();expect(f.sent).toHaveLength(0);
+    await f.call(a,'group-notify',body);await f.settle();expect(f.sent).toHaveLength(1);expect(f.sent[0].payload.kind).toBe('group-message');
+    await f.call(a,'group-notify',body);await f.settle();expect(f.sent).toHaveLength(1);
+    await f.call(a,'notify',{to:b.account,kind:'message',event:token(),returnRoute:null});await f.settle();expect(f.sent).toHaveLength(1);
+    await f.call(b,'group-policy',{groups:[]});f.advance(61000);
+    await f.call(a,'group-notify',{...body,event:token()});await f.settle();expect(f.sent).toHaveLength(1);
+    expect(JSON.stringify(f.sent)).not.toContain(group);expect(JSON.stringify(f.sent)).not.toContain(a.account);
+  });
+  it('enforces group mentions, timed/permanent mute and current-view suppression at the provider',async()=>{
+    const f=await fixture(),a=await person(),b=await person(),group=webcrypto.randomUUID();await f.register(b,[]);
+    const policy=async(edit={})=>f.call(b,'group-policy',{groups:[{id:group,members:[a.account],muted:0,mentions:false,viewing:false,...edit}]});
+    const notify=async(mention=false)=>{await f.call(a,'group-notify',{to:b.account,group,event:token(),mention,kind:'message'});await f.settle();};
+    await policy({mentions:true});await notify();expect(f.sent).toHaveLength(0);
+    await notify(true);expect(f.sent).toHaveLength(1);expect(f.sent[0].payload.kind).toBe('group-mention');f.advance(61000);
+    await policy({muted:-1});await notify(true);expect(f.sent).toHaveLength(1);
+    await policy({muted:f.time()+3600000});await notify(true);expect(f.sent).toHaveLength(1);f.advance(3600001);
+    await notify(true);expect(f.sent).toHaveLength(2);f.advance(61000);
+    await policy({viewing:true});await notify(true);expect(f.sent).toHaveLength(2);f.advance(26000);
+    await notify(true);expect(f.sent).toHaveLength(3);
+  });
+  it('resumes a queued group push after provider restart without re-registering or duplicating the event',async()=>{
+    const directory=mkdtempSync(join(tmpdir(),'automesh-group-push-'));cleanup.push(()=>rmSync(directory,{recursive:true,force:true}));
+    const first=await fixture({directory,fail:true}),a=await person(),b=await person(),group=webcrypto.randomUUID();
+    await first.register(b,[]);await first.call(b,'group-policy',{groups:[{id:group,members:[a.account],muted:0,mentions:true,viewing:false}]});
+    const body={to:b.account,group,event:token(),mention:true,kind:'message'};
+    await first.call(a,'group-notify',body);await first.settle();expect(first.sent).toHaveLength(1);await first.service.close();
+    const second=await fixture({directory});second.advance(61000);
+    await invoke(second.service,'GET','config');await second.settle();expect(second.sent).toHaveLength(1);expect(second.sent[0].payload.kind).toBe('group-mention');
+    await second.call(a,'group-notify',body);await second.settle();expect(second.sent).toHaveLength(1);
+  });
   it('delivers an authenticated manual return after a live sender locks, without an initial push',async()=>{
     const f=await fixture(),a=await person(),b=await person();await f.register(a,[b]);await f.register(b,[a]);
     await f.call(b,'policy',{muted:{},viewing:a.account});
