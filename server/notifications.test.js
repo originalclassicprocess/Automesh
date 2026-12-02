@@ -27,6 +27,22 @@ async function fixture(options={}){
   return {service,sent,call,register,origin,settle,advance:n=>{t+=n;},time:()=>t};
 }
 describe('isolated Web Push provider',()=>{
+  it('upgrades an earlier group attempt to full-storage notification and does not repeat the ready event',async()=>{
+    const f=await fixture(),a=await person(),b=await person(),group=webcrypto.randomUUID();await f.register(b,[]);
+    await f.call(b,'group-policy',{groups:[{id:group,members:[a.account],muted:0,mentions:false,viewing:false}]});
+    const body={to:b.account,group,event:token(),mention:false,kind:'attempt'};
+    await f.call(a,'group-notify',body);await f.settle();expect(f.sent.map(x=>x.payload.kind)).toEqual(['group-attempt']);
+    await f.call(a,'group-notify',{...body,kind:'message'});await f.settle();
+    expect(f.sent.map(x=>x.payload.kind)).toEqual(['group-attempt','group-message']);
+    await f.call(a,'group-notify',{...body,kind:'message'});await f.settle();expect(f.sent).toHaveLength(2);
+  });
+  it('cancels both group notification phases so a late node-ready retry stays quiet',async()=>{
+    const f=await fixture(),a=await person(),b=await person(),group=webcrypto.randomUUID();await f.register(b,[]);
+    await f.call(b,'group-policy',{groups:[{id:group,members:[a.account],muted:0,mentions:false,viewing:false}]});
+    const body={to:b.account,group,event:token(),mention:false,kind:'cancel'};
+    await f.call(a,'group-notify',body);await f.call(a,'group-notify',{...body,kind:'message'});await f.call(a,'group-notify',{...body,kind:'attempt'});
+    await f.settle();expect(f.sent).toHaveLength(0);
+  });
   it('authorizes group push separately from contacts, deduplicates events, and revokes a departed member',async()=>{
     const f=await fixture(),a=await person(),b=await person(),outsider=await person(),group=webcrypto.randomUUID();
     await f.register(b,[]);

@@ -20,6 +20,10 @@ send Internet wakes. Provider permission/mute/mention checks remain independent
 of encrypted delivery. Existing nodes keep working; autonomous group wakes and
 portable P2P receipts require the matching node update.
 
+For an object previously announced by an older client, the ready notification
+replaces the attempt phase instead of being suppressed as a duplicate.
+Cancellation suppresses both phases, including a late node retry.
+
 Owners can change the group title and photo. Participants' own photos synchronize
 through the authenticated group connections, including between non-contacts and
 via other members. Claims carry independent identity signatures and revisions;

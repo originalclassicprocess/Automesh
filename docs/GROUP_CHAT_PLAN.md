@@ -11,6 +11,8 @@ node storage triggers a remote delivery wake, for recipients still waiting.
   receipts from P2P instead of duplicating node delivery for those recipients.
 - [x] Queue signed group wakes after full node commit, with pending-receipt checks
   before retry. Match client fallback to the same storage/connection rules.
+- [x] Upgrade legacy attempt notifications to full-ready notifications and cancel
+  both phases, without letting the earlier phase suppress actual availability.
 - [x] Remove permanent header refresh; retain initial key-recovery retry.
 - [x] Owner-controlled title/group photo and participant photo synchronization.
 - [x] Reuse personal voice recorder, preview, cancellation and send.
@@ -27,6 +29,8 @@ its Windows/Linux/macOS checks passed).
 Settings/photos synchronize through authenticated member connections and persist
 locally; this package does not add node-archived group settings or membership.
 No deletion on other users' devices or archive implementation has been added.
+Release preparation must include the versioned release-notes file in both
+canonical repositories before dispatching their publication workflows.
 
 ## Current checklist — deployed 0.5.42, 2026-12-02
 
