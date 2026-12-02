@@ -5510,7 +5510,7 @@ async function initializeChat() {
         else await saveLocalChatData(key, groupAccount, snapshot);
         if (generation === authGeneration && address === groupAccount) {
           const alerts=freshGroupAlerts(groupRooms,rooms.map(room=>({...room,entries:room.entries.filter(entry=>sessionChats.byPeer[entry.from]?.contact!=='blocked')})),groupAccount,notificationState,viewedNotificationChat());
-          const rosterChanged=rooms.some(room=>{const before=groupRooms.find(value=>value.id===room.id);return before?.epoch!==room.epoch||before?.departed!==room.departed||!!before?.leaving!==!!room.leaving;});
+          const rosterChanged=rooms.some(room=>{const before=groupRooms.find(value=>value.id===room.id);return !!before?.mls!==!!room.mls||before?.epoch!==room.epoch||before?.departed!==room.departed||!!before?.leaving!==!!room.leaving;});
           groupRooms = rooms;
           for(const alert of alerts)if(browser)void showIncomingNotification(notificationState.provider||defaultNotificationProvider,$uiLocale.startsWith('ru')?'ru':'en',{mention:alert.mention}).catch(()=>{});
           void notificationController?.tick(rosterChanged);
