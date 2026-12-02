@@ -65,7 +65,7 @@ export class NotificationController {
   private reminding=new Set<string>();
   private ownRoute:NotificationRoute | null=null;
   private groupPolicyValue='';private groupPolicyAt=0;
-  private groupNotified=new Map<string,{id:string;at:number;kind:string}>();
+  private groupNotified=new Map<string,{id:string;at:number;kind:string;mention:boolean}>();
   private policyValue='';
   private policyAt=0;
   private policyProvider='';
@@ -245,14 +245,14 @@ export class NotificationController {
     for(const entry of groupNotificationCandidates(this.o.groups(),this.o.account).slice(0,32)){
       if(!this.current())return;
       const key=entry.group+':'+entry.peer,prior=this.groupNotified.get(key);
-      if(prior&&(prior.id===entry.id&&prior.kind===entry.kind||Date.now()-prior.at<15000))continue;
+      if(prior&&(prior.id===entry.id&&prior.kind===entry.kind||Date.now()-prior.at<15000&&!(entry.mention&&!prior.mention)))continue;
       if(entry.kind==='cancel'&&!prior)continue;
-      this.groupNotified.set(key,{id:entry.id,at:Date.now(),kind:entry.kind});
+      this.groupNotified.set(key,{id:entry.id,at:Date.now(),kind:entry.kind,mention:entry.mention});
       const providers=[...new Set([...(this.o.state().peers[entry.peer]??[]).filter(route=>route.enabled).map(route=>route.provider),this.o.defaultProvider])].slice(0,4);
       const event=encode(new Uint8Array(await crypto.subtle.digest('SHA-256',new TextEncoder().encode(`${NOTIFICATION_PROTOCOL}:group:${this.o.account}:${entry.group}:${entry.peer}:${entry.id}`))));
       let accepted=false;
       for(const provider of providers)if(providerUrl(provider,new URL(this.o.defaultProvider).origin))try{await this.call(provider,'group-notify',{to:entry.peer,group:entry.group,event,mention:entry.mention,kind:entry.kind});accepted=true;}catch{/* The encrypted delivery pipeline is independent. */}
-      if(!accepted)this.groupNotified.set(key,{id:'',at:Date.now(),kind:entry.kind});
+      if(!accepted)this.groupNotified.set(key,{id:'',at:Date.now(),kind:entry.kind,mention:entry.mention});
     }
   }
 

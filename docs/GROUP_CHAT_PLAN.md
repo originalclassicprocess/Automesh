@@ -75,7 +75,7 @@ complete because only one of its additions is implemented.
 - At 320/390 px: shared menu, action counters, cancellation warning, progress,
   scrolling and tall media. Keep component fixtures distinct from device tests.
 
-## 0.5.41 package and verification boundary
+## 0.5.41 / 0.5.42 package and verification boundary
 
 The 0.5.41 package combines sticker viewer actions, membership notices and
 group notifications. The node runtime remains 0.4.23. Shared viewer/pack components
@@ -93,3 +93,12 @@ reload and duplicate prevention. Physical iPhone/iPad acceptance remains unverif
 tests passed (1644 plus one Windows skip before the final worker case), as did
 node tests, production/PWA/package checks, source provenance and the release
 dependency audit. Final CI and the signed release pipeline gate deployment.
+
+0.5.41 was published but not deployed: final review found a regular message
+could throttle an immediately following mention. A regression test reproduced
+the missed wake before the fix. 0.5.42 includes the same combined package and
+lets mention escalation bypass that throttle without resending the same event.
+The complete local app/server rerun passed: 249 files, 1646 tests and one Windows
+skip. Svelte/type checks reported zero errors/warnings. A separate 0.5.42 release
+and deployment is authorized; published packages are never overwritten. Physical
+iPhone/iPad acceptance and the remaining stage items above are still pending.

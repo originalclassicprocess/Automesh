@@ -164,3 +164,15 @@ it('notifies a group member without granting personal contact permission and sen
   expect(f.state.groupModes?.[group]).toBe('mentions');expect(chatNotificationsMuted(f.state,'group:'+group)).toBe(true);expect(JSON.stringify(room)).toBe(before);
   room.departed=f.a.account;f.port.hasNode=()=>true;await f.controller.tick(true);expect(f.calls.filter(c=>c.url.endsWith('/group-policy')).at(-1).input.body.groups).toEqual([]);
 });
+
+it('does not throttle an important group mention after a regular message in the same burst',async()=>{
+  const f=await fixture(),group=crypto.randomUUID();
+  const first={id:crypto.randomUUID(),from:f.a.account,text:'Regular message',sentAt:Date.now(),hash:'a'.repeat(64),packet:'sealed'};
+  const room:any={id:group,title:'Private',mls:'state',owner:f.a.account,members:[f.a.account,f.b.account],keys:{},entries:[first]};
+  f.port.groups=()=>[room];await f.controller.tick(true);
+  expect(f.calls.filter(c=>c.url.endsWith('/group-notify'))).toHaveLength(1);
+  room.entries.push({...first,id:crypto.randomUUID(),text:'@peer',mentions:[[0,5,f.b.account]]});
+  await f.controller.tick(true);
+  const calls=f.calls.filter(c=>c.url.endsWith('/group-notify'));expect(calls).toHaveLength(2);expect(calls[1].input.body.mention).toBe(true);
+  await f.controller.tick(true);expect(f.calls.filter(c=>c.url.endsWith('/group-notify'))).toHaveLength(2);
+});
