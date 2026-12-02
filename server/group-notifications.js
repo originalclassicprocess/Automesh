@@ -43,16 +43,19 @@ export function createGroupNotifications({database,now,budget,requireDevice,send
       for(const d of db.prepare('SELECT * FROM devices WHERE account=? AND expires>? LIMIT 16').all(b.to,now())){
         const p=policy(b.to,d.device,b.group);
         if(!p||!JSON.parse(p.members).includes(input.account))continue;
-        const id=hash(`group:${b.to}:${d.device}:${b.group}:${input.account}`),eventId=hash(`${id}:${b.event}`);
+        const id=hash(`group:${b.to}:${d.device}:${b.group}:${input.account}`),eventId=hash(`${id}:${b.event}:${b.kind}`);
         if(b.kind==='cancel'){
-          if(db.prepare('SELECT count(*) n FROM events').get().n<50000)db.prepare('INSERT OR IGNORE INTO events VALUES(?,?)').run(eventId,now()+DAY);
+          // Cancel both phases, including requests from older clients.
+          for(const key of [hash(`${id}:${b.event}`),hash(`${id}:${b.event}:attempt`),hash(`${id}:${b.event}:message`)])
+            if(db.prepare('SELECT count(*) n FROM events').get().n<50000)db.prepare('INSERT OR IGNORE INTO events VALUES(?,?)').run(key,now()+DAY);
           if(db.prepare('SELECT event FROM job_events WHERE id=?').get(id)?.event===b.event)db.prepare('DELETE FROM group_notification_jobs WHERE id=?').run(id);
           continue;
         }
         if(db.prepare('SELECT id FROM events WHERE id=?').get(eventId))continue;
         if(db.prepare('SELECT count(*) n FROM events').get().n>=50000||db.prepare('SELECT count(*) n FROM group_notification_jobs').get().n>=10000)throw Error('notifications_capacity');
         db.prepare('INSERT INTO events VALUES(?,?)').run(eventId,now()+DAY);
-        if(!permitted(p,input.account,b.mention)||db.prepare('SELECT id FROM group_notification_jobs WHERE id=? AND expires>?').get(id,now()))continue;
+        const previous=db.prepare('SELECT kind FROM group_notification_jobs WHERE id=? AND expires>?').get(id,now());
+        if(!permitted(p,input.account,b.mention)||previous&&!(previous.kind==='attempt'&&b.kind==='message'))continue;
         db.prepare('INSERT OR REPLACE INTO group_notification_jobs VALUES(?,?,?,?,?,?,?,?,?,?,?)').run(id,b.to,d.device,b.group,input.account,Number(b.mention),b.kind,now(),now()+3600000,0,0);
         db.prepare('INSERT OR REPLACE INTO job_events VALUES(?,?)').run(id,b.event);
       }
@@ -62,13 +65,14 @@ export function createGroupNotifications({database,now,budget,requireDevice,send
       const db=database();
       for(let n=0;n<8;n++){
         const job=db.prepare('SELECT * FROM group_notification_jobs WHERE due<=? AND lease<=? AND attempts<4 ORDER BY due LIMIT 1').get(now(),now());if(!job)break;
-        if(!db.prepare('UPDATE group_notification_jobs SET lease=? WHERE id=? AND lease<=?').run(now()+30000,job.id,now()).changes)continue;
+        const lease=now()+30000;
+        if(!db.prepare('UPDATE group_notification_jobs SET lease=? WHERE id=? AND lease<=?').run(lease,job.id,now()).changes)continue;
         const d=db.prepare('SELECT * FROM devices WHERE account=? AND device=? AND expires>?').get(job.account,job.device,now());
-        if(!d||!permitted(policy(job.account,job.device,job.room),job.sender,job.mention)){db.prepare('DELETE FROM group_notification_jobs WHERE id=?').run(job.id);continue;}
+        if(!d||!permitted(policy(job.account,job.device,job.room),job.sender,job.mention)){db.prepare('DELETE FROM group_notification_jobs WHERE id=? AND kind=? AND lease=?').run(job.id,job.kind,lease);continue;}
         try{
           await send(JSON.parse(d.subscription),JSON.stringify({protocol:'automesh-notifications-v1',kind:job.mention?'group-mention':job.kind==='attempt'?'group-attempt':'group-message',locale:d.locale}),pushOptions(job.id,Math.max(1,Math.floor((job.expires-now())/1000))));
-          db.prepare('UPDATE group_notification_jobs SET attempts=4,expires=?,lease=0 WHERE id=?').run(now()+60000,job.id);
-        }catch(e){if([404,410].includes(e.statusCode))removeDevice(job.account,job.device);else db.prepare('UPDATE group_notification_jobs SET attempts=attempts+1,due=?,lease=0 WHERE id=?').run(now()+Math.min(300000,15000*2**job.attempts),job.id);}
+          db.prepare('UPDATE group_notification_jobs SET attempts=4,expires=?,lease=0 WHERE id=? AND kind=? AND lease=?').run(now()+60000,job.id,job.kind,lease);
+        }catch(e){if([404,410].includes(e.statusCode))removeDevice(job.account,job.device);else db.prepare('UPDATE group_notification_jobs SET attempts=attempts+1,due=?,lease=0 WHERE id=? AND kind=? AND lease=?').run(now()+Math.min(300000,15000*2**job.attempts),job.id,job.kind,lease);}
       }
     },
   };

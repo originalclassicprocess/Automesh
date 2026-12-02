@@ -5,6 +5,9 @@ import type { IdentityProvider } from '$lib/identity/identity';
 import { acceptGroupWelcome, createGroupKey, decryptGroupPost, encryptGroupPost, establishGroup, groupPacketHash,
   signGroupNotification, verifyGroupNotification, signGroupProfile, signGroupReceipt, signGroupWelcome, validateJoinKey, verifyGroupProfile, verifyGroupReceipt, verifyGroupWelcome } from './mls';
 import { GroupMembership } from './GroupMembership';
+import { appearanceKey, appearanceAllowed, newerAppearance, signGroupAppearance, verifyGroupAppearance, type GroupAppearance } from './appearance';
+import { signGroupSavedReceipt, verifyGroupSavedReceipt } from './mls';
+import type { GroupSavedReceipt } from './protocol';
 import { GroupAttachments, type GroupFilePayload, type GroupFileStore, type StagedGroupFile } from './attachments';
 import { createGroupFileKey, createGroupSeal, groupNodeManifest, validGroupSealFor, type GroupSharedPost, type GroupNodeSeal } from './node-object';
 import { verifyCourier, type CourierJob } from '$lib/node/courier-crypto';
@@ -36,6 +39,7 @@ type GroupPort = {
   allowed(peer: string): boolean;
   notificationRoute?(peer:string,route:import('$lib/notifications/state').NotificationRoute):Promise<void>;
   nickname?(): string;
+  avatar?():string;
   readsEnabled?(): boolean;
   nodeEnabled?(): boolean;
   lanOnly?(): boolean;
@@ -301,8 +305,10 @@ export class GroupController {
       // A completed durable write may win the race with a local stop. It is a
       // real received copy and must still be acknowledged; deletion stays final.
       if (!room || !entry?.file || entry.hidden || entry.fileReady && !entry.fileRequested) return;
+      const proof=await signGroupSavedReceipt(group,hash,this.port.self,this.port.identity);
       await this.save({ ...room, entries:room.entries.map(item =>
-        item === entry ? { ...item, fileReady:true, fileRequested:undefined } : item) });
+        item === entry ? { ...item, fileReady:true, fileRequested:undefined,savedReceipts:[...(item.savedReceipts??[]).filter(r=>r.by!==this.port.self),proof] } : item) });
+      this.relay(room,{type:'saved-receipts',group,receipts:[proof]});
       if (entry.from !== this.port.self) void this.deliver(entry.from, { type:'file-ack', group, hashes:[hash] });
     });
   }
@@ -417,18 +423,21 @@ export class GroupController {
       if(!seal||entry.hidden||!includeStopped&&!this.canStoreShared({group:room.id,hash:entry.hash,shared:true,...entry.file?{file:true as const}:{}}))continue;
       const manifest=entry.file?groupNodeManifest(room.id,entry):undefined;
       if(entry.file&&!manifest)continue;
-      yield {group:room.id,hash:entry.hash,packet:entry.packet,seal,...manifest?{manifest}:{}};
+      yield {group:room.id,hash:entry.hash,packet:entry.packet,seal,directReceipts:entry.file?entry.savedReceipts:entry.receipts,...manifest?{manifest}:{}};
     }
   }
   canStoreShared(ref:GroupNodeReference) {
     const room=this.room(ref.group),entry=room&&groupRecords(room).find(e=>e.hash===ref.hash),seal=entry?.nodeSeal;
     if(!this.port.active()||!this.port.nodeEnabled?.()||!room?.mls||room.departed||room.leaving||room.plan&&!room.plan.key||
         !entry||entry.hidden||entry.transferStopped||!seal||!seal.body.members.includes(this.port.self)||!room.members.includes(this.port.self)||
-        seal.body.expiresAt<=Date.now()||Date.now()-(availableSince(entry)??Date.now())<2000)return false;
+        seal.body.expiresAt<=Date.now())return false;
     if(entry.file && !entry.fileReady && entry.from!==this.port.self)return false;
-    return seal.body.members.some(peer=>peer!==entry.from&&peer!==this.port.self&&
+    const pending=seal.body.members.filter(peer=>peer!==entry.from&&peer!==this.port.self&&
       (entry.file ? !entry.fileReceivedBy?.includes(peer)&&entry.nodeFileStatus?.[peer]!=='delivered' :
         !entry.receivedBy?.includes(peer)&&!entry.receipts?.some(r=>r.by===peer)&&entry.nodeStatus?.[peer]!=='delivered'));
+    if(!pending.length)return false;
+    if(pending.some(peer=>!this.port.transport.ready(peer)))return true;
+    return Date.now()-(availableSince(entry)??Date.now())>=2000&&(!entry.file||!this.attachments?.isSharing(room.id,entry.hash));
   }
   async receiveSharedNode(peer:string,job:CourierJob,node:string) {
     const seal=job.body.shared;
@@ -509,8 +518,11 @@ export class GroupController {
       if (!this.nodeFileOffer(ref, peer, offer) || bytes.length !== offer.size || await sha256Hex(bytes) !== offer.sha256 ||
           !this.nodeFileOffer(ref, peer, offer)) throw new Error('group_file_unavailable');
       const room = this.room(ref.group)!;
-      await this.save({ ...room, entries:room.entries.map(entry => entry.hash === ref.hash ? { ...entry, fileReady:true, fileNode:node, fileRequested:undefined } : entry) },
+      const proof=await signGroupSavedReceipt(ref.group,ref.hash,this.port.self,this.port.identity);
+      await this.save({ ...room, entries:room.entries.map(entry => entry.hash === ref.hash ? { ...entry, fileReady:true, fileNode:node, fileRequested:undefined,
+        savedReceipts:[...(entry.savedReceipts??[]).filter(r=>r.by!==this.port.self),proof] } : entry) },
         { group:ref.group, hash:ref.hash, bytes });
+      this.relay(room,{type:'saved-receipts',group:ref.group,receipts:[proof]});
     });
   }
 
@@ -606,6 +618,7 @@ export class GroupController {
     let room = this.room(group);
     if (!room?.mls || !room.members.includes(peer) || !this.port.transport.ready(peer)) return;
     if (this.canShareProfiles(room)) {
+      await this.run(()=>this.refreshAppearanceInside(group)).catch(()=>{});
       const nickname = this.port.nickname?.();
       if (validNickname(nickname) && room.profiles?.[this.port.self]?.nickname !== nickname)
         await this.run(() => this.saveOwnProfile(group)).catch(() => {});
@@ -622,11 +635,14 @@ export class GroupController {
       seen:room.entries.slice(-GROUP_SYNC_PAGE).map(entry => (entry.receipts ?? []).reduce((mask, receipt) => mask | receiptBits(room, entry, receipt), 0)),
       actionKnown:(room.actions ?? []).slice(-GROUP_ACTION_PAGE).map(entry => groupActionToken(entry.hash)).join(''),
       paged:true,
+      appearanceKnown:Object.fromEntries((room.appearance??[]).map(a=>[appearanceKey(a),a.proof.signature])),
       ...(profiles.length ? { profiles } : {}),
     });
     const hashes = room.entries.filter(entry => entry.from === peer && entry.fileReady).map(entry => entry.hash);
     for (let offset = 0; offset < hashes.length; offset += GROUP_SYNC_PAGE)
       await this.deliver(peer, { type:'file-ack', group, hashes:hashes.slice(offset, offset + GROUP_SYNC_PAGE) });
+    const saved=room.entries.slice(-GROUP_SYNC_PAGE).flatMap(entry=>entry.savedReceipts??[]);
+    for(let offset=0;offset<saved.length;offset+=GROUP_RECEIPT_BATCH)await this.deliver(peer,{type:'saved-receipts',group,receipts:saved.slice(offset,offset+GROUP_RECEIPT_BATCH)});
   }
 
   private async sendInventory(room: GroupRoom, peer: string) {
@@ -666,6 +682,30 @@ export class GroupController {
     const profile = await this.ownProfile(room);
     if (profile && profile !== room.profiles?.[profile.by]) await this.save({ ...room, profiles:{ ...room.profiles, [profile.by]:profile } });
   }
+
+  private async refreshAppearanceInside(group:string,force=false){
+    let room=this.room(group);if(!room||!this.canShareProfiles(room))return;
+    const previous=room.appearance??[],updates:GroupAppearance[]=[];
+    const own=previous.find(a=>a.kind==='avatar'&&a.by===this.port.self),photo=this.port.avatar?.();
+    if(photo!==undefined&&(!own||force&&photo!==own.photo))updates.push(await signGroupAppearance(group,
+      {kind:'avatar',by:this.port.self,photo,revision:Math.max(Date.now(),(own?.revision??0)+1)},this.port.identity));
+    const settings=previous.find(a=>a.kind==='settings');
+    if(room.owner===this.port.self&&(!settings||settings.kind==='settings'&&settings.epoch!==epochOf(room)))
+      updates.push(await signGroupAppearance(group,{kind:'settings',by:this.port.self,title:room.title,photo:settings?.photo??'',
+        epoch:epochOf(room),revision:(settings?.revision??0)+1},this.port.identity));
+    if(!updates.length)return;
+    room={...room,appearance:[...previous.filter(a=>!updates.some(b=>appearanceKey(a)===appearanceKey(b))),...updates]};
+    await this.save(room);for(const value of updates)this.relay(room,{type:'appearance',group,value});
+  }
+  refreshAppearance(){return this.run(async()=>{for(const room of this.port.rooms())await this.refreshAppearanceInside(room.id,true);});}
+  updateSettings(group:string,title:string,photo:string){return this.run(async()=>{
+    const room=this.room(group);if(!room||!this.canShareProfiles(room)||room.owner!==this.port.self||!groupTitle(title))throw Error('group_change_unavailable');
+    const prior=room.appearance?.find(a=>a.kind==='settings');
+    const value=await signGroupAppearance(group,{kind:'settings',by:this.port.self,title,photo,epoch:epochOf(room),revision:(prior?.revision??0)+1},this.port.identity);
+    if(!parseGroupFrame({type:'appearance',group,value}))throw Error('group_invalid_avatar');
+    const next={...room,title,appearance:[...(room.appearance??[]).filter(a=>a.kind!=='settings'),value]};
+    await this.save(next);this.relay(next,{type:'appearance',group,value});
+  });}
 
   private async receiveProfiles(room: GroupRoom, via: string, profiles: GroupProfile[]) {
     if (!this.canShareProfiles(room)) return room;
@@ -795,6 +835,14 @@ export class GroupController {
     }
     return this.run<void | true>(async () => {
       const room = this.room(frame.group);
+      if(frame.type==='appearance'){
+        if(!room||!room.members.includes(peer)||!appearanceAllowed(room,frame.value)||!this.port.allowed(frame.value.by))return;
+        const previous=room.appearance?.find(a=>appearanceKey(a)===appearanceKey(frame.value));
+        if(!newerAppearance(frame.value,previous)||!await verifyGroupAppearance(room.id,frame.value))return;
+        const next={...room,...frame.value.kind==='settings'?{title:frame.value.title}:{},
+          appearance:[...room.appearance??[]].filter(a=>appearanceKey(a)!==appearanceKey(frame.value)).concat(frame.value)};
+        await this.save(next);this.relay(next,frame,peer);return;
+      }
       if(frame.type==='notification-route'){
         if(room?.mls&&!room.departed&&!room.leaving&&room.members.includes(peer)&&frame.by===peer&&frame.epoch===epochOf(room)&&await verifyGroupNotification(frame))await this.port.notificationRoute?.(peer,frame.route);
         return;
@@ -870,6 +918,8 @@ export class GroupController {
           return;
         }
         this.welcomed.add(room.id + ':' + peer);
+        if(frame.appearanceKnown)for(const value of room.appearance??[])if(frame.appearanceKnown[appearanceKey(value)]!==value.proof.signature)
+          void this.deliver(peer,{type:'appearance',group:room.id,value});
         if (frame.inventory) {
           const { id, part, last } = frame.inventory;
           let state = this.inventories.get(peerKey);
@@ -929,6 +979,13 @@ export class GroupController {
         return;
       }
       if (frame.type === 'receipts') { await this.receiveReceipts(room, peer, frame.receipts); return; }
+      if(frame.type==='saved-receipts'){
+        const entries=[...room.entries],accepted:GroupSavedReceipt[]=[];
+        for(const proof of frame.receipts){const index=entries.findIndex(e=>e.hash===proof.hash),entry=entries[index];
+          if(!entry?.file||!groupAudience(room,entry).includes(proof.by)||proof.by===entry.from||entry.savedReceipts?.some(r=>r.by===proof.by)||!await verifyGroupSavedReceipt(room.id,proof))continue;
+          entries[index]={...entry,savedReceipts:[...entry.savedReceipts??[],proof],fileReceivedBy:[...new Set([...entry.fileReceivedBy??[],proof.by])]};accepted.push(proof);}
+        if(accepted.length){const next={...room,entries};await this.save(next);this.relay(next,{type:'saved-receipts',group:room.id,receipts:accepted},peer);}return;
+      }
       if(frame.type!=='message')return;
       if (room.plan && !room.plan.key) return;
       const hash = await groupPacketHash(frame.packet);

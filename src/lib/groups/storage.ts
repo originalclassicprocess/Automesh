@@ -1,4 +1,6 @@
 import { restoreMembershipEvents, type MembershipEvent } from './membership-events';
+import { restoreAppearance, type GroupAppearance } from './appearance';
+import { validGroupSavedReceipt, type GroupSavedReceipt } from './protocol';
 import { isValidAccountId } from '$lib/addressing/bech32m.js';
 import { normalizeFileOffer, type FileOffer } from '$lib/chat/file-transfer';
 import { parseGroupMentions, type GroupMention } from './mentions';
@@ -29,7 +31,7 @@ export type GroupEntry = GroupPost & { hash: string; packet: string; audience?: 
   nodeSeal?:GroupNodeSeal;
   nodeStorage?:{courier:string;custodian:string;expiresAt:number;status:'uploading'|'stored'|'acknowledged'|'expired'|'canceled'};
   nodeStatus?: Record<string, GroupNodeStatus>; nodeFileStatus?: Record<string, GroupNodeStatus>; fileNode?: string; fileRequested?: true;
-  fileReady?: true; hidden?: true; transferStopped?: true; fileReceivedBy?: string[]; receivedBy?: string[]; receipts?: GroupReceipt[] };
+  fileReady?: true; hidden?: true; transferStopped?: true; fileReceivedBy?: string[]; receivedBy?: string[]; receipts?: GroupReceipt[]; savedReceipts?:GroupSavedReceipt[] };
 export type GroupRoom = {
   id: string; title: string; owner: string; members: string[];
   draft?: GroupKeyDraft; keys: Record<string, string>; welcome?: string; mls?: string; entries: GroupEntry[]; actions?: GroupEntry[];
@@ -44,6 +46,7 @@ export type GroupRoom = {
   plan?: GroupPlan;
   memberEpochs?: Record<string, number>;
   profiles?: Record<string, GroupProfile>;
+  appearance?:GroupAppearance[];
   changes?: GroupChange[];
   membershipEvents?:MembershipEvent[];
   welcomeProof?: GroupProof;
@@ -197,6 +200,7 @@ export function restoreGroups(value: unknown): GroupRooms {
         ...(file && entry.fileRequested === true ? { fileRequested:true as const } : {}),
         ...(file && entry.fileReady === true ? { fileReady:true as const } : {}),
         ...(file && Array.isArray(entry.fileReceivedBy) ? { fileReceivedBy:audience.filter(peer => peer !== entry.from && entry.fileReceivedBy!.includes(peer)) } : {}),
+        ...(file&&Array.isArray(entry.savedReceipts)?{savedReceipts:entry.savedReceipts.filter(r=>validGroupSavedReceipt(r)&&r.hash===entry.hash&&audience.includes(r.by)&&r.by!==entry.from).slice(0,MAX_GROUP_MEMBERS)}:{}),
         ...(entry.hidden === true ? { hidden:true as const } : {}),
         ...(entry.transferStopped === true ? { transferStopped:true as const } : {}),
         ...(isValidAccountId(entry.route?.peer ?? '') ? { route:{ peer:entry.route!.peer,
@@ -237,7 +241,7 @@ export function restoreGroups(value: unknown): GroupRooms {
         return frame && members.includes(frame.by) ? [frame] : [];
       }) : undefined,
       offer:storedFrame(raw.offer, 'group-offer', raw.id),
-      plan, changes, membershipEvents:restoreMembershipEvents(raw.membershipEvents),
+      plan, changes, appearance:restoreAppearance(raw.appearance,members), membershipEvents:restoreMembershipEvents(raw.membershipEvents),
       ...(Number.isSafeInteger(raw.activityAt) && raw.activityAt > 0 ? { activityAt:raw.activityAt } : {}),
       ...(Number.isSafeInteger(raw.nodeSequence)&&raw.nodeSequence>=0?{nodeSequence:raw.nodeSequence}:{}),
       ...(encodedMls(raw.mls, 1048576) ? { mls:raw.mls } : {}),

@@ -10,6 +10,8 @@ import { GROUP_QUEUE_PROTOCOL, groupQueueId, groupQueueBody, groupQueueRecipient
 import { COURIER_TTL, courierId } from './courier-protocol';
 import { isValidAccountId } from '$lib/addressing/bech32m';
 import { transferredPartBytes } from '$lib/chat/transfer-progress';
+import { validGroupReceipt, validGroupSavedReceipt } from '$lib/groups/protocol';
+import { verifyGroupReceipt, verifyGroupSavedReceipt } from '$lib/groups/mls';
 export type GroupBatch={protocol:string;courier:string;from:string;id:string;expiresAt:number;packet:string;lanOnly:boolean;seal:GroupNodeSeal;publicKey:string;signatures:Record<string,string>};
 export type SharedPending={batch:GroupBatch;ref:GroupNodeReference;manifest?:AttachmentManifest;started?:true;stored?:true;canceling?:true;custodian?:string};
 export type SharedKnown={courier:string;expiresAt:number;ref:GroupNodeReference;status:'stored'|'finished';custodian:string};
@@ -37,6 +39,7 @@ type SharedPort={
   identity:IdentityProvider;address:string;active():boolean;enabled():boolean;node():{address:string}|null;
   state():SharedQueueState;update(state:SharedQueueState):void;persist():Promise<void>;
   request(path:string,body:unknown):Promise<any>;pace(ms:number):Promise<void>;wake():void;error(value:string):void;
+  notification?(ref:GroupNodeReference,providers:unknown):Promise<unknown>;
   groups:{posts(includeStopped?:boolean):Iterable<GroupSharedPost>;eligible(ref:GroupNodeReference):boolean;
     record(ref:GroupNodeReference,statuses:Record<string,GroupNodeStatus>,storage:NonNullable<GroupEntry['nodeStorage']>):Promise<void>;
     load(ref:GroupNodeReference):Promise<Uint8Array|null>;activity?(ref:GroupNodeReference,active:boolean):void;
@@ -104,6 +107,11 @@ export class SharedGroupOutbox {
       if(receipt.body.from!==peer||receipt.body.to!==result.custodian||receipt.body.id!==b.id||receipt.body.digest!==await cipherDigest(b.packet))throw Error('invalid_group_queue_status');
       received.push(peer);
     }
+    for(const [peer,proof]of Object.entries(result.directReceipts??{})){
+      if(!members.includes(peer)||!(p.ref.file?validGroupSavedReceipt(proof):validGroupReceipt(proof))||
+        (proof as any).by!==peer||(proof as any).hash!==p.ref.hash||!await(p.ref.file?verifyGroupSavedReceipt(p.ref.group,proof as any):verifyGroupReceipt(p.ref.group,proof as any)))throw Error('invalid_group_queue_status');
+      if(!received.includes(peer))received.push(peer);this.current();
+    }
     if(result.status==='acknowledged'&&received.length!==members.length)throw Error('invalid_group_queue_status');
     // A node/client may stop between committing a relay's object and applying
     // its self-receipt. Reconcile it from durable local data, not only start/put.
@@ -146,8 +154,16 @@ export class SharedGroupOutbox {
     const statuses=new Map<string,any>();
     if(result){if(result.protocol!==GROUP_QUEUE_PROTOCOL||!Array.isArray(result.objects)||result.objects.length>100)throw Error('invalid_group_queue_status');
       for(const object of result.objects)statuses.set(object.id,object);}
+    const direct=(p:SharedPending)=>health.groupDirectReceipts==='automesh-group-direct-receipts-v1'?
+      ([...this.port.groups.posts(true)].find(post=>post.hash===p.ref.hash&&post.group===p.ref.group)?.directReceipts??[]):[];
+    const notifications=async(p:SharedPending)=>!p.batch.lanOnly&&health.groupNotificationProtocol==='automesh-group-node-ready-v1'?
+      await this.port.notification?.(p.ref,health.notificationProviders):undefined;
     for(const p of pending){
-      const status=statuses.get(p.batch.id);
+      let status=statuses.get(p.batch.id);
+      const proofs=direct(p);
+      if(status&&['uploading','stored'].includes(status.status)&&proofs.some(proof=>!status.directReceipts?.[proof.by])){
+        status=await this.port.request('/outbox/group/receipts',{id:p.batch.id,notifications:status.status==='stored'?await notifications(p):undefined,directReceipts:direct(p)});this.current();statuses.set(p.batch.id,status);
+      }
       if(p.canceling){try{await this.cancelPending(p,status);}catch(error){this.current();this.port.error(deliveryFailure(error));this.port.wake();}continue;}
       if(status)await this.apply(p,status);
       else if(p.batch.expiresAt<=now)await this.apply(p,{protocol:GROUP_QUEUE_PROTOCOL,id:p.batch.id,status:'expired',
@@ -188,7 +204,8 @@ export class SharedGroupOutbox {
         const selfReceipt=groupQueueRecipients(p.batch.seal).includes(this.port.address)?JSON.stringify(await signCourier('receipt',{
           protocol:'automesh-courier-v1',from:this.port.address,to:this.port.address,id:p.batch.id,digest:await cipherDigest(p.batch.packet)},this.port.identity)):undefined;
         let status=statuses.get(p.batch.id);
-        if(!status){status=await this.port.request('/outbox/group/start',{batch:p.batch,...selfReceipt?{selfReceipt}:{}});this.current();await this.apply(p,status);}
+        if(!status){status=await this.port.request('/outbox/group/start',{batch:p.batch,
+          notifications:!p.manifest?await notifications(p):undefined,directReceipts:direct(p),...selfReceipt?{selfReceipt}:{}});this.current();await this.apply(p,status);}
         if(status.status!=='uploading')continue;
         if(status.custodian!==this.port.address){this.port.wake();continue;}
         const received=new Set<number>(status.received);
@@ -212,7 +229,8 @@ export class SharedGroupOutbox {
             if(received.size<m.attachment.chunks)await this.port.pace(150);
           }
         }finally{bytes.fill(0);}
-        if(received.size===m.attachment.chunks){const committed=await this.port.request('/outbox/group/put',{id:p.batch.id,...selfReceipt?{selfReceipt}:{}});this.current();await this.apply(p,committed);}
+        if(received.size===m.attachment.chunks){const committed=await this.port.request('/outbox/group/put',{id:p.batch.id,
+          notifications:await notifications(p),directReceipts:direct(p),...selfReceipt?{selfReceipt}:{}});this.current();await this.apply(p,committed);}
         else this.port.wake();
       }catch(error){this.current();this.port.error(deliveryFailure(error));this.port.wake();}
       finally{this.port.groups.activity?.(p.ref,false);}

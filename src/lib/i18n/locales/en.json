@@ -3454,5 +3454,7 @@
   "m_314b9c9df525": "removed from the group",
   "m_71038c53bbc4": "Add",
   "m_c18fa6eb2196": "All messages",
-  "m_66cb7adceb94": "Mentions only"
+  "m_66cb7adceb94": "Mentions only",
+  "m_1330997491ba": "The group photo is shared with its members during synchronization. The original image and metadata are not sent.",
+  "m_b2f569d47871": "Choose the crop and zoom before saving. A square copy without metadata is used; the original stays unchanged. Your photo is shared with contacts and members of your groups during synchronization. Each profile has its own photo. It is stored encrypted on a trusted device. The address pattern stays unchanged."
 }

@@ -154,11 +154,11 @@ describe('notification side channel',()=>{
 
 it('notifies a group member without granting personal contact permission and sends only opaque technical data',async()=>{
   const f=await fixture(),other=await person(9),group=crypto.randomUUID(),id=crypto.randomUUID();
-  const room:any={id:group,title:'PRIVATE GROUP TITLE',mls:'state',owner:f.a.account,members:[f.a.account,other.account],keys:{},entries:[{id,from:f.a.account,text:'PRIVATE GROUP TEXT',sentAt:Date.now(),hash:'a'.repeat(64),packet:'sealed',mentions:[[0,1,other.account]],audience:[f.a.account,other.account]}]};
+  const room:any={id:group,title:'PRIVATE GROUP TITLE',mls:'state',owner:f.a.account,members:[f.a.account,other.account],keys:{},entries:[{id,from:f.a.account,text:'PRIVATE GROUP TEXT',sentAt:Date.now(),nodeStatus:{[other.account]:'stored'},hash:'a'.repeat(64),packet:'sealed',mentions:[[0,1,other.account]],audience:[f.a.account,other.account]}]};
   f.port.groups=()=>[room];f.state={...f.state,enabled:true};await f.controller.tick(true);
   expect(f.calls.find(c=>c.url.endsWith('/group-policy')).input.body.groups[0].members).toEqual([other.account]);
   expect(f.calls.find(c=>c.url.endsWith('/register')).input.body.allowed).not.toContain(other.account);
-  const sent=f.calls.filter(c=>c.url.endsWith('/group-notify'));expect(sent).toHaveLength(1);expect(sent[0].input.body).toMatchObject({to:other.account,group,mention:true,kind:'attempt'});
+  const sent=f.calls.filter(c=>c.url.endsWith('/group-notify'));expect(sent).toHaveLength(1);expect(sent[0].input.body).toMatchObject({to:other.account,group,mention:true,kind:'message'});
   expect(JSON.stringify(sent)).not.toContain('PRIVATE GROUP');await f.controller.tick(true);expect(f.calls.filter(c=>c.url.endsWith('/group-notify'))).toHaveLength(1);
   const before=JSON.stringify(room);await f.controller.mute('group:'+group,-1);await f.controller.groupMode(group,true);
   expect(f.state.groupModes?.[group]).toBe('mentions');expect(chatNotificationsMuted(f.state,'group:'+group)).toBe(true);expect(JSON.stringify(room)).toBe(before);
@@ -167,7 +167,7 @@ it('notifies a group member without granting personal contact permission and sen
 
 it('does not throttle an important group mention after a regular message in the same burst',async()=>{
   const f=await fixture(),group=crypto.randomUUID();
-  const first={id:crypto.randomUUID(),from:f.a.account,text:'Regular message',sentAt:Date.now(),hash:'a'.repeat(64),packet:'sealed'};
+  const first={id:crypto.randomUUID(),from:f.a.account,text:'Regular message',sentAt:Date.now(),nodeStatus:{[f.b.account]:'stored'},hash:'a'.repeat(64),packet:'sealed'};
   const room:any={id:group,title:'Private',mls:'state',owner:f.a.account,members:[f.a.account,f.b.account],keys:{},entries:[first]};
   f.port.groups=()=>[room];await f.controller.tick(true);
   expect(f.calls.filter(c=>c.url.endsWith('/group-notify'))).toHaveLength(1);
@@ -175,4 +175,15 @@ it('does not throttle an important group mention after a regular message in the 
   await f.controller.tick(true);
   const calls=f.calls.filter(c=>c.url.endsWith('/group-notify'));expect(calls).toHaveLength(2);expect(calls[1].input.body.mention).toBe(true);
   await f.controller.tick(true);expect(f.calls.filter(c=>c.url.endsWith('/group-notify'))).toHaveLength(2);
+});
+
+it('prepares node group wakes for missing recipients only, without private contact grants or content',async()=>{
+  const f=await fixture(),other=await person(8),group=crypto.randomUUID(),id=crypto.randomUUID();
+  const entry:any={id,from:f.a.account,text:'SECRET filename and caption',sentAt:Date.now(),hash:'e'.repeat(64),packet:'sealed',
+    file:{id,name:'secret.jpg',mime:'image/jpeg',size:10,sha256:'d'.repeat(64)},receivedBy:[f.b.account,other.account],fileReceivedBy:[f.b.account]};
+  f.port.groups=()=>[{id:group,title:'PRIVATE GROUP',mls:'ready',owner:f.a.account,members:[f.a.account,f.b.account,other.account],keys:{},entries:[entry]} as any];
+  const wake:any=await f.controller.nodeGroupWake({group,hash:entry.hash},[f.port.defaultProvider]);
+  expect(wake).toHaveLength(1);expect(wake[0].to).toBe(other.account);expect(wake[0].notification.requests[0].input.body.kind).toBe('message');
+  expect(JSON.stringify(wake)).not.toContain('SECRET');expect(JSON.stringify(wake)).not.toContain('secret.jpg');expect(JSON.stringify(wake)).not.toContain('PRIVATE GROUP');
+  entry.fileReceivedBy.push(other.account);expect(await f.controller.nodeGroupWake({group,hash:entry.hash},[f.port.defaultProvider])).toBeUndefined();
 });

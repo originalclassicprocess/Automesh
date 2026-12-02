@@ -5,6 +5,11 @@
   import Avatar from '$lib/chat/Avatar.svelte';
   import ChatIcon from '$lib/chat/ChatIcon.svelte';
   import ComposerEmojiToggle from '$lib/chat/ComposerEmojiToggle.svelte';
+  import VoiceMessage from '$lib/chat/VoiceMessage.svelte';
+  import ChatAttachments from '$lib/chat/ChatAttachments.svelte';
+  import AvatarEditor from '$lib/chat/AvatarEditor.svelte';
+  import { createPhotoAvatar } from '$lib/chat/avatar-browser';
+  import { groupPhoto } from './appearance';
   import { autoSizeComposer } from '$lib/chat/composer-size';
   import MessageTools from '$lib/chat/MessageTools.svelte';
   import EditMessageDialog from '$lib/chat/EditMessageDialog.svelte';
@@ -44,7 +49,7 @@
 
   let { room, self, name, photo, connected, searching, deliveryPhase, fileProgress = () => undefined, blocked, welcomeFailed, contacts, invite, exclude, leave, trackReads, markRead, scroll, jump, accept, send,
     notificationControls, library, loadSticker, manageStickers, sendSticker, autoplay, loadAttachment, obtainAttachment, saveAttachment, previewPack, openPack, saveMedia,
-    canRequestPack, requestPack, answerPack, canMention, openProfile, forward, forwardDone, hide, stop, retry, update, saveDraft, sync, direct, back }: {
+    canRequestPack, requestPack, answerPack, canMention, openProfile, forward, forwardDone, hide, stop, retry, update, saveDraft, sendVoice, onVoiceBusy = () => {}, updateSettings, sync, direct, back }: {
     notificationControls?:Snippet; room: GroupRoom; self: string; name(peer: string): string; photo(peer: string): string;
     connected: ReadonlySet<string>; blocked: boolean; welcomeFailed: boolean;
     searching: ReadonlySet<string>; deliveryPhase(hash: string): GroupDeliveryPhase | undefined;
@@ -71,10 +76,23 @@
     stop?(ids:string[]):Promise<void>;retry?(ids:string[]):Promise<void>;
     update(request: GroupActionRequest): Promise<void>;
     saveDraft(value: GroupComposerDraft): Promise<void>;
+    sendVoice(file:File, replyTo?:string):Promise<string>; onVoiceBusy?(busy:boolean):void;
+    updateSettings(title:string,photo:string):Promise<void>;
   } = $props();
   const savedDraft = untrack(() => room.composerDraft);
   let draft = $state(savedDraft?.text ?? ''), busy = $state(false), failed = $state(false);
   let draftFailed = $state(false), draftWrite = 0;
+  let voiceBusy = $state(false);
+  let editingSettings=$state(false),titleDraft=$state(''),mediaOpen=$state(false);
+  let attachmentUrls=$state<Record<string,string>>({});
+  function attachmentPreview(node:HTMLElement,id:string){
+    let active=true,url='',started=false;
+    const show=()=>{if(started||!active)return;started=true;const entry=timeline.find(e=>e.id===id);
+      const media=entry?.file&&inlineMediaFor(entry.file);if(!entry||!media||!readyFile(entry))return;
+      void loadAttachment(entry.hash).then(bytes=>{if(!bytes)return;try{if(active){url=URL.createObjectURL(new Blob([bytes as BlobPart],{type:media.mime}));attachmentUrls={...attachmentUrls,[id]:url};}}finally{bytes.fill(0);}}).catch(()=>{});};
+    const observer=new IntersectionObserver(entries=>{if(entries.some(e=>e.isIntersecting)){observer.disconnect();show();}});observer.observe(node);
+    return {destroy(){active=false;observer.disconnect();if(url){URL.revokeObjectURL(url);const next={...attachmentUrls};delete next[id];attachmentUrls=next;}}};
+  }
   let transcript = $state<HTMLDivElement>();
   let composer = $state<HTMLTextAreaElement>();
   const componentId = $props.id();
@@ -146,7 +164,7 @@
   }
   const updatingKeys = $derived(!!room.plan && !room.plan.key);
   const draftBytes = $derived(new TextEncoder().encode(draft.trim()).length);
-  const canCompose = $derived(!busy && !blocked && !updatingKeys);
+  const canCompose = $derived(!busy && !blocked && !updatingKeys && !voiceBusy);
   const canSend = $derived(canCompose && (draftBytes > 0 || attachments.length > 0) && draftBytes <= GROUP_TEXT_BYTES);
   const foldNickname = (value: string) => value.normalize('NFKC').toLocaleLowerCase();
   const mentionCandidates = $derived.by(() => {
@@ -193,6 +211,7 @@
   const selectedEntries = $derived(timeline.filter(entry => selected.includes(entry.id)));
   const readyFile = (entry: GroupEntry) => !!(entry.fileReady || entry.fileNode || localFiles.has(entry.hash) || entry.from === self);
   const canUseFile = (entry: GroupEntry) => !entry.file || readyFile(entry);
+  const attachmentEntries=$derived(timeline.map(entry=>({...groupChatEntry(entry,self,readyFile(entry)),details:entry.file?.details})));
   const gallery = $derived(timeline.filter(entry => {
     if (!entry.file || !readyFile(entry)) return false;
     const kind = inlineMediaFor(entry.file)?.kind;
@@ -483,7 +502,7 @@
 
   export function canStageFiles() {
     return !!room.mls && canCompose && !galleryId && !messageTools && !routeId && !membersOpen && !selecting &&
-      !reactionTarget && !editDraft && !pinsOpen;
+      !reactionTarget && !editDraft && !pinsOpen && !mediaOpen;
   }
 
   export function stageFiles(files: File[]) {
@@ -593,15 +612,16 @@
 <svelte:document onvisibilitychange={queueRead} />
 
 {#snippet groupHeading()}
-  <span class="local-agent-avatar" aria-hidden="true"><ChatIcon name="group" /></span>
+  {#if groupPhoto(room)}<Avatar accountId={room.owner} photo={groupPhoto(room)} size={40} />
+  {:else}<span class="local-agent-avatar" aria-hidden="true"><ChatIcon name="group" /></span>{/if}
   <span><strong>{room.title}</strong><small class="peer-status">{$i18n.text('Участники группы')} · {room.members.length}</small>
     <small class="peer-status">{$i18n.text('Прямые соединения')} · {links}</small></span>
 {/snippet}
 
 <div class="chat-heading group-heading">
-  <button type="button" class="chat-back" onclick={back} aria-label={$i18n.text('Все чаты')}>←</button>
+  <button type="button" class="chat-back" onclick={back} disabled={voiceBusy || busy} aria-label={$i18n.text('Все чаты')}>←</button>
   {#if room.mls || !owner}
-    <button type="button" class="peer-heading" onclick={() => { membersOpen = true; failed = false; }} disabled={blocked}
+    <button type="button" class="peer-heading" onclick={() => { membersOpen = true; failed = false; editingSettings=false; }} disabled={blocked || voiceBusy}
       title={$i18n.text('Участники группы')} aria-label={$i18n.text('Участники группы')}>{@render groupHeading()}</button>
   {:else}
     <div class="peer-heading">{@render groupHeading()}</div>
@@ -611,9 +631,6 @@
     <button type="button" class="select-messages-button" onclick={direct} disabled={blocked}
       title={$i18n.text('Прямое подключение')} aria-label={$i18n.text('Прямое подключение')}><ChatIcon name="qr" /></button>
   {/if}
-  <button type="button" class="select-messages-button" onclick={sync} disabled={blocked}
-    title={$i18n.text(room.mls ? 'Догрузить сообщения' : 'Обновить')}
-    aria-label={$i18n.text(room.mls ? 'Догрузить сообщения' : 'Обновить')}><ChatIcon name="repeat" /></button>
   {#if room.mls}
     <button type="button" class="select-messages-button" bind:this={searchButton} onclick={toggleSearch} aria-expanded={searchOpen} disabled={blocked || selecting}
       aria-label={$i18n.text('Поиск в чате')} title={$i18n.text('Поиск по тексту или дате')}><ChatIcon name="search" /></button>
@@ -760,7 +777,8 @@
           <p role="status">{$i18n.text('Чат откроется, когда все приглашённые примут приглашение.')} · {Object.keys(room.keys).length}/{room.members.length - 1}</p>
         {:else if room.draft}
           <p role="status">{$i18n.text('Приглашение принято. Ждём ключи от участников группы.')}</p>
-          {#if welcomeFailed}<p role="alert">{$i18n.text('Не удалось применить ключи группы. Нажмите «Обновить», чтобы запросить их снова.')}</p>{/if}
+          {#if welcomeFailed}<p role="alert">{$i18n.text('Не удалось применить ключи группы. Нажмите «Обновить», чтобы запросить их снова.')}</p>
+            <button type="button" onclick={sync} disabled={blocked}>{$i18n.text('Обновить')}</button>{/if}
         {:else}
           <p>{name(room.owner)} · {$i18n.text('Приглашение в закрытую группу')}</p>
           <button type="button" class="primary" disabled={busy || blocked} onclick={() => void act(accept)}>{$i18n.text('Вступить в группу')}</button>
@@ -823,12 +841,15 @@
     </div>
   {/if}
   {#if draftFailed}<small role="alert">{$i18n.text('Не удалось сохранить черновик. Не закрывайте приложение и повторите ввод.')}</small>{/if}
+  {#snippet voiceComposer(microphone:Snippet)}
   <form class="composer" onsubmit={event => { event.preventDefault(); submit(); }}>
     <input class="attachment-input" type="file" multiple bind:this={attachmentInput} aria-label={$i18n.text('Выбрать файлы для отправки')}
       onchange={event => { stage(Array.from(event.currentTarget.files ?? [])); event.currentTarget.value = ''; }} />
+    <div class="composer-controls composer-left">
     <button type="button" class="icon-button" onclick={() => attachmentInput?.click()} disabled={!canCompose} aria-label={$i18n.text('Прикрепить')}>
       <ChatIcon name="attachment" />
     </button>
+    </div>
     <div class="composer-field">
     <textarea rows="1" enterkeyhint="send" bind:this={composer} value={draft} use:autoSizeComposer={draft}
       maxlength={GROUP_TEXT_BYTES} placeholder={$i18n.text(attachments.length ? 'Сообщение к вложениям…' : 'Сообщение...')}
@@ -844,10 +865,21 @@
       onkeydown={composerKey}></textarea>
     <ComposerEmojiToggle open={pickerOpen} mobile={mobileInput} toggle={inputPanel.toggle} disabled={busy || blocked} />
     </div>
+    <div class="composer-controls composer-right">
+    {#if !draft && !attachments.length}{@render microphone()}{/if}
     <button data-composer-send type="submit" class="primary send-button" disabled={!canSend} aria-label={$i18n.text('Отправить сообщение')}>
       <ChatIcon name="send" />
     </button>
+    </div>
   </form>
+  {/snippet}
+  <VoiceMessage disabled={busy || blocked || updatingKeys}
+    idle={voiceComposer} onBusy={value => { voiceBusy=value; onVoiceBusy(value); }}
+    onFile={async file => {
+      const original=replyTo;
+      try { const id=await sendVoice(file,original || undefined); if(replyTo===original)replyTo=''; await tick(); revealMessage(id,'instant'); return true; }
+      catch { return false; }
+    }} />
   </div>
 {/if}
 
@@ -987,6 +1019,19 @@
         <button type="button" disabled={busy} onclick={() => { confirming = undefined; failed = false; }}>{$i18n.text('Отмена')}</button>
       </div>
     {:else}
+      <button type="button" disabled={busy || voiceBusy} onclick={()=>{membersOpen=false;mediaOpen=true;}}><ChatIcon name="attachment" />{$i18n.text('Вложения')}</button>
+      {#if owner && canCompose}
+        <button type="button" onclick={()=>{editingSettings=!editingSettings;titleDraft=room.title;}}>{$i18n.text('Изменить имя')}</button>
+        {#if editingSettings}
+          <form class="member-actions" onsubmit={event=>{event.preventDefault();void act(async()=>{await updateSettings(titleDraft.trim(),groupPhoto(room));editingSettings=false;});}}>
+            <input bind:value={titleDraft} maxlength="60" aria-label={$i18n.text('Название группы')} />
+            <button type="submit" disabled={busy || !titleDraft.trim()}>{$i18n.text('Сохранить')}</button>
+          </form>
+          <AvatarEditor accountId={room.owner} photo={groupPhoto(room)} {busy}
+            helpText={$i18n.text('Фото группы передаётся её участникам при синхронизации. Оригинал и метаданные не отправляются.')}
+            onChange={(file,crop)=>void act(async()=>{const title=room.title;const photo=file?await createPhotoAvatar(file,crop):'';await updateSettings(title,photo);})} />
+        {/if}
+      {/if}
       <ul class="members">
         {#each room.members as peer (peer)}
           <li>
@@ -1023,6 +1068,14 @@
       <button type="button" disabled={busy || blocked || owner && !!room.plan} onclick={() => confirm('leave')}>{$i18n.text('Выйти из группы')}</button>
     {/if}
     {#if failed}<p role="alert">{$i18n.text('Действие с группой не выполнено. Проверьте подключение и попробуйте снова.')}</p>{/if}
+  </CompactDialog>
+{/if}
+
+{#if mediaOpen}
+  <CompactDialog title={$i18n.text('Вложения')} literalTitle onClose={()=>mediaOpen=false}>
+    <ChatAttachments messages={attachmentEntries} preview={attachmentPreview} url={id=>attachmentUrls[id]??''}
+      canOpen={entry=>!!timeline.find(e=>e.id===entry.id&&readyFile(e))}
+      openMessage={id=>{mediaOpen=false;void showOriginal(id,'instant');}} />
   </CompactDialog>
 {/if}
 

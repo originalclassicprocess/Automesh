@@ -86,7 +86,7 @@ const orderProof = (room: string, epoch: number, post: GroupPost) =>
 const actionProof = (room: string, epoch: number, post: GroupPost) =>
   encode(['Automesh group action v1', room, epoch, post.id, post.from, parseGroupAction(post.action)]);
 const welcomeProof = (room: GroupRoom, packet: string) => encode(['Automesh group welcome v1', room.id, room.title, room.members, packet]);
-const receiptProof = (room: string, receipt: Pick<GroupReceipt, 'hash' | 'by' | 'state'>) =>
+const receiptProof = (room: string, receipt: {hash:string;by:string;state:string}) =>
   encode(['Automesh group receipt v1', room, receipt.hash, receipt.by, receipt.state]);
 
 async function verify(peer: string, publicKey: unknown, signature: unknown, data: Uint8Array) {
@@ -117,6 +117,12 @@ export async function signGroupReceipt(room: string, receipt: Pick<GroupReceipt,
 
 export function verifyGroupReceipt(room: string, receipt: GroupReceipt) {
   return verify(receipt.by, receipt.publicKey, receipt.signature, receiptProof(room, receipt));
+}
+export async function signGroupSavedReceipt(room:string,hash:string,by:string,identity:IdentityProvider):Promise<import('./protocol').GroupSavedReceipt>{
+  const receipt={hash,by,state:'saved' as const};return {...receipt,...await signProof(identity,receiptProof(room,receipt))};
+}
+export function verifyGroupSavedReceipt(room:string,receipt:import('./protocol').GroupSavedReceipt){
+  return verify(receipt.by,receipt.publicKey,receipt.signature,receiptProof(room,receipt));
 }
 
 type ProfileClaim = Pick<GroupProfile, 'by' | 'nickname' | 'revision'>;

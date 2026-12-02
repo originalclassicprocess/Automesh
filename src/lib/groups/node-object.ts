@@ -10,7 +10,7 @@ import type { GroupEntry, GroupRoom } from './storage';
 
 export type GroupNodeSeal = Signed<{protocol:string;group:string;message:string;author:string;hash:string;epoch:number;members:string[];expiresAt:number;lanOnly:boolean;sequence:number;attachment?:Attachment}>;
 export type GroupFileKey = { attachment:Attachment; key:string; nonce:string };
-export type GroupSharedPost = { group:string;hash:string;packet:string;seal:GroupNodeSeal;manifest?:AttachmentManifest };
+export type GroupSharedPost = { group:string;hash:string;packet:string;seal:GroupNodeSeal;manifest?:AttachmentManifest;directReceipts?:(import('./protocol').GroupReceipt|import('./protocol').GroupSavedReceipt)[] };
 export const groupFileContext = (group:string,epoch:number,members:string[]) =>
   JSON.stringify([GROUP_QUEUE_PROTOCOL,group,epoch,members]);
 export function parseGroupFileKey(value:unknown):GroupFileKey|undefined {

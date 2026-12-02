@@ -189,6 +189,26 @@ export class NotificationController {
     if(!this.current())return undefined;
     return requests.length?{protocol:'automesh-notification-wake-v1',requests}:undefined;
   }
+  async nodeGroupWake(ref:{group:string;hash:string},providers:unknown):Promise<unknown>{
+    if(!this.current()||!Array.isArray(providers))return undefined;
+    const room=notificationGroups(this.o.groups?.()??[],this.o.account).find(r=>r.id===ref.group),entry=room?.entries.find(e=>e.hash===ref.hash);
+    if(!room||!entry||entry.action||entry.hidden||entry.transferStopped)return undefined;
+    const notifications=[];
+    for(const peer of entry.audience??room.members){
+      if(peer===entry.from||peer===this.o.account||!room.members.includes(peer)||this.o.connected(peer)||
+        (entry.file?entry.fileReceivedBy?.includes(peer)||entry.nodeFileStatus?.[peer]==='delivered':entry.receivedBy?.includes(peer)||entry.receipts?.some(r=>r.by===peer)))continue;
+      const wanted=new Set([...(this.o.state().peers[peer]??[]).filter(r=>r.enabled).map(r=>r.provider),this.o.defaultProvider]);
+      const event=encode(new Uint8Array(await crypto.subtle.digest('SHA-256',new TextEncoder().encode(`${NOTIFICATION_PROTOCOL}:group:${entry.from}:${room.id}:${peer}:${entry.id}`))));
+      const requests=[];
+      for(const provider of providers.slice(0,8))if(typeof provider==='string'&&wanted.has(provider)&&providerUrl(provider)){
+        requests.push({provider,input:await signedNotification(provider,'group-notify',this.o.account,this.o.device,this.o.identity,
+          {to:peer,group:room.id,event,mention:!!entry.mentions?.some(([, ,p])=>p===peer),kind:'message'})});
+        if(requests.length===4)break;
+      }
+      if(requests.length)notifications.push({to:peer,notification:{protocol:'automesh-notification-wake-v1',requests}});
+    }
+    return this.current()&&notifications.length?notifications:undefined;
+  }
   async delivered(peer:string) {
     if(!this.current() || !this.o.state().enabled || pendingNotificationPeers(this.o.chats(),this.o.account).includes(peer))return;
     const t=this.tokens.get(peer);if(!t)return;
@@ -244,6 +264,7 @@ export class NotificationController {
     if(!this.o.groups)return;
     for(const entry of groupNotificationCandidates(this.o.groups(),this.o.account).slice(0,32)){
       if(!this.current())return;
+      if(entry.kind!=='cancel'&&this.o.connected(entry.peer))continue;
       const key=entry.group+':'+entry.peer,prior=this.groupNotified.get(key);
       if(prior&&(prior.id===entry.id&&prior.kind===entry.kind||Date.now()-prior.at<15000&&!(entry.mention&&!prior.mention)))continue;
       if(entry.kind==='cancel'&&!prior)continue;

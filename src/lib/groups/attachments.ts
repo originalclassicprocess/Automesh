@@ -28,6 +28,8 @@ export class GroupAttachments {
   private pending = new Map<string, Pending>();
   private downloads = new Map<string, Promise<void>>();
   private sharing = new Set<string>();
+  private activeShares = new Map<string,number>();
+  isSharing(group:string,hash:string){return (this.activeShares.get(group+':'+hash)??0)>0;}
   private closed = false;
 
   constructor(private readonly port: {
@@ -145,6 +147,7 @@ export class GroupAttachments {
       return;
     }
     this.sharing.add(peer);
+    const activeKey=group+':'+hash;this.activeShares.set(activeKey,(this.activeShares.get(activeKey)??0)+1);
     let bytes: Uint8Array | null = null;
     let stop: (() => void) | undefined;
     try {
@@ -160,7 +163,7 @@ export class GroupAttachments {
         this.port.progress?.(group, hash, Math.min(bytes.length, offset + FILE_CHUNK_BYTES), true);
       }
     } catch { /* The recipient can try again after the direct route recovers. */ }
-    finally { stop?.(); bytes?.fill(0); this.sharing.delete(peer); }
+    finally { stop?.(); bytes?.fill(0); this.sharing.delete(peer);const count=(this.activeShares.get(activeKey)??1)-1;if(count)this.activeShares.set(activeKey,count);else this.activeShares.delete(activeKey); }
   }
 
   peerOffline(peer: string): void {
