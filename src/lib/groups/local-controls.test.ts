@@ -58,3 +58,21 @@ it('does not advertise a paused outgoing message, resumes the same message and r
     await vi.waitFor(()=>expect(f.rooms[1][0].entries.filter(e=>e.id===id)).toHaveLength(1));
   }finally{f.close();}
 },15000);
+
+it('delivers an author-signed pack request inside the group, preserves it on reload and refuses a forged request proof',async()=>{
+  const f=await fixture();
+  try{
+    const request={id:'a'.repeat(64),name:'Requested pack'};
+    const id=await f.groups[0].send(f.group,'Please share the pack',undefined,undefined,undefined,false,request);
+    await vi.waitFor(()=>expect(f.rooms[1][0].entries.find(entry=>entry.id===id)?.packRequest).toEqual(request));
+    expect(restoreGroups(structuredClone(f.rooms[1]))[0].entries.find(entry=>entry.id===id)?.packRequest).toEqual(request);
+    await expect(f.groups[0].send(f.group,'Invalid request',undefined,undefined,undefined,false,{...request,id:'invalid'})).rejects.toThrow();
+    const sign=f.accounts[0].identity.sign.bind(f.accounts[0].identity);
+    const forged=vi.spyOn(f.accounts[0].identity,'sign').mockImplementation(bytes=>new TextDecoder().decode(bytes).includes('Automesh group pack request v1')?Promise.resolve(new Uint8Array(64)):sign(bytes));
+    const invalid=await f.groups[0].send(f.group,'Tampered request',undefined,undefined,undefined,false,request);
+    await f.groups[1].settled(); await new Promise(resolve=>setTimeout(resolve,30));
+    expect(f.rooms[1][0].entries.some(entry=>entry.id===invalid)).toBe(false); forged.mockRestore();
+    await f.groups[1].hideMessages(f.group,[id]);
+    expect(f.rooms[1][0].entries.find(entry=>entry.id===id)?.packRequest).toBeUndefined();
+  }finally{f.close();}
+},15000);

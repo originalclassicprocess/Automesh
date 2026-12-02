@@ -205,7 +205,7 @@ export class GroupController {
     });
   }
 
-  async send(id: string, text: string, replyTo?: string, attachment?: GroupFilePayload, mentions?: GroupMention[], forwarded = false) {
+  async send(id: string, text: string, replyTo?: string, attachment?: GroupFilePayload, mentions?: GroupMention[], forwarded = false, packRequest?: {id:string;name:string}) {
     return this.run(async () => {
       const room = this.room(id);
       if (attachment && (!this.attachments || attachment.bytes.length > MAX_FILE_BYTES)) throw new Error('group_file_unavailable');
@@ -224,7 +224,7 @@ export class GroupController {
         ? await createGroupFileKey(room,file,attachment.bytes,this.port.self) : undefined;
       const post = { id:postId, from:this.port.self, text:trimmedText || file?.name || '', sentAt:Date.now(), replyTo,
         ...(after.length ? { after } : {}),
-        ...(forwarded ? { forwarded:true as const } : {}),
+        ...(forwarded ? { forwarded:true as const } : {}), ...(packRequest ? {packRequest} : {}),
         ...(file ? { file } : {}), ...(nodeFile?{nodeFile}:{}), ...(moved?.length ? { mentions:moved } : {}) };
       if (!room?.mls || (room.plan && !room.plan.key) || room.leaving || !validPost(post)) throw new Error('group_message_unavailable');
       if (replyTo !== undefined && !room.entries.some(entry => entry.id === replyTo)) throw new Error('group_reply_unavailable');
@@ -308,7 +308,7 @@ export class GroupController {
       const removed=room.entries.filter(entry=>selected.has(entry.id)).map(entry=>entry.hash);
       for (const hash of removed) this.attachments?.cancel(group,hash);
       await this.save({ ...room, entries:room.entries.map(entry => selected.has(entry.id) ? {
-        ...entry,hidden:true,transferStopped:true,text:'Сообщение удалено',file:undefined,nodeFile:undefined,
+        ...entry,hidden:true,transferStopped:true,text:'Сообщение удалено',file:undefined,nodeFile:undefined,packRequest:undefined,
         fileRequested:undefined,fileReady:undefined,fileNode:undefined,mentions:undefined,replyTo:undefined,
       } : entry) },undefined,false,removed);
     });

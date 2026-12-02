@@ -1,3 +1,4 @@
+import { restoreMembershipEvents, type MembershipEvent } from './membership-events';
 import { isValidAccountId } from '$lib/addressing/bech32m.js';
 import { normalizeFileOffer, type FileOffer } from '$lib/chat/file-transfer';
 import { parseGroupMentions, type GroupMention } from './mentions';
@@ -15,7 +16,13 @@ export function groupComposerDraft(value: unknown): GroupComposerDraft | undefin
   const parsed = parseGroupMentions(text, mentions);
   return text || uuid(replyTo) ? { text, ...(uuid(replyTo) ? { replyTo } : {}), ...(parsed?.length ? { mentions:parsed } : {}) } : undefined;
 }
-export type GroupPost = { id: string; from: string; text: string; sentAt?: number; replyTo?: string; after?: string[]; forwarded?: true; file?: FileOffer; nodeFile?:GroupFileKey; mentions?: GroupMention[]; action?: GroupAction };
+export type GroupPackRequest = {id:string;name:string};
+export function groupPackRequest(value: unknown): GroupPackRequest | undefined {
+  if (!value || typeof value !== 'object') return;
+  const {id,name} = value as GroupPackRequest;
+  return digest(id) && typeof name === 'string' && name.length > 0 && name.length <= 64 && !/[\u0000-\u001f\u007f]/.test(name) ? {id,name} : undefined;
+}
+export type GroupPost = { id: string; from: string; text: string; sentAt?: number; replyTo?: string; after?: string[]; forwarded?: true; file?: FileOffer; nodeFile?:GroupFileKey; mentions?: GroupMention[]; action?: GroupAction; packRequest?: GroupPackRequest };
 export type GroupNodeStatus = 'stored' | 'delivered' | 'finished' | 'expired' | 'canceled';
 export type GroupRoute = { peer: string; node?: string };
 export type GroupEntry = GroupPost & { hash: string; packet: string; audience?: string[]; epoch?: number; unread?: true; route?: GroupRoute; nodeSince?: number;
@@ -38,10 +45,11 @@ export type GroupRoom = {
   memberEpochs?: Record<string, number>;
   profiles?: Record<string, GroupProfile>;
   changes?: GroupChange[];
+  membershipEvents?:MembershipEvent[];
   welcomeProof?: GroupProof;
 };
 export type GroupRooms = GroupRoom[];
-export type GroupChange = { plan: GroupPlan; commit: GroupCommit; previous: string[] };
+export type GroupChange = { plan: GroupPlan; commit: GroupCommit; previous: string[]; leave?:GroupLeave };
 export const epochOf = (room: GroupRoom) => room.epoch ?? 1;
 export const groupVisible = (room: GroupRoom) => !room.departed && !room.leaving;
 export const groupAudience = (room: GroupRoom, entry: GroupEntry) => entry.audience ?? room.members;
@@ -138,8 +146,9 @@ export const validPost = (value: unknown): value is GroupPost => {
   const post = value as GroupPost;
   if (!uuid(post.id) || !isValidAccountId(post.from) || typeof post.text !== 'string') return false;
   if (post.action !== undefined) return post.text === '' && !!parseGroupAction(post.action) &&
-    !post.file && !post.nodeFile && !post.replyTo && !post.after && !post.forwarded && !post.mentions;
+    !post.packRequest && !post.file && !post.nodeFile && !post.replyTo && !post.after && !post.forwarded && !post.mentions;
   return !!post.text.trim() && post.text.length <= GROUP_TEXT_BYTES && encoder.encode(post.text).length <= GROUP_TEXT_BYTES &&
+    (post.packRequest === undefined || !post.file && !!groupPackRequest(post.packRequest)) &&
     (post.file === undefined || groupFileOffer(post.file, post.id) !== null) &&
     (post.nodeFile === undefined || !!post.file && !!parseGroupFileKey(post.nodeFile) && post.nodeFile.attachment.size===post.file.size);
 };
@@ -175,6 +184,7 @@ export function restoreGroups(value: unknown): GroupRooms {
             ['uploading','stored','acknowledged','expired','canceled'].includes(entry.nodeStorage.status)
           ? {nodeStorage:{courier:entry.nodeStorage.courier,custodian:entry.nodeStorage.custodian,expiresAt:entry.nodeStorage.expiresAt,status:entry.nodeStorage.status}} : {}),
         ...(action ? { action } : {}),
+        ...(groupPackRequest(entry.packRequest) ? {packRequest:groupPackRequest(entry.packRequest)} : {}),
         ...(mentions?.length ? { mentions } : {}),
         epoch:groupEpoch(entry.epoch) ? entry.epoch : 1,
         ...(groupTimestamp(entry.sentAt) ? { sentAt:entry.sentAt } : {}),
@@ -215,7 +225,7 @@ export function restoreGroups(value: unknown): GroupRooms {
     const changes = Array.isArray(raw.changes) ? raw.changes.slice(-GROUP_CHANGE_HISTORY).flatMap((value: GroupChange) => {
       const plan = storedFrame(value?.plan, 'group-plan', raw.id), commit = storedFrame(value?.commit, 'group-commit', raw.id);
       return plan && commit && plan.change === commit.change && plan.epoch === commit.epoch && groupMembers(value.previous)
-        ? [{ plan, commit, previous:value.previous }] : [];
+        ? [{ plan, commit, previous:value.previous, ...(!plan.key && storedFrame(value.leave,'group-leave',raw.id)?.epoch === plan.epoch && storedFrame(value.leave,'group-leave',raw.id)?.by === plan.target ? {leave:storedFrame(value.leave,'group-leave',raw.id)} : {}) }] : [];
     }) : undefined;
     const room: GroupRoom = { id:raw.id, title:raw.title, owner:raw.owner, members, keys, entries,
       epoch, memberEpochs, ...(Object.keys(profiles).length ? { profiles } : {}),
@@ -227,7 +237,7 @@ export function restoreGroups(value: unknown): GroupRooms {
         return frame && members.includes(frame.by) ? [frame] : [];
       }) : undefined,
       offer:storedFrame(raw.offer, 'group-offer', raw.id),
-      plan, changes,
+      plan, changes, membershipEvents:restoreMembershipEvents(raw.membershipEvents),
       ...(Number.isSafeInteger(raw.activityAt) && raw.activityAt > 0 ? { activityAt:raw.activityAt } : {}),
       ...(Number.isSafeInteger(raw.nodeSequence)&&raw.nodeSequence>=0?{nodeSequence:raw.nodeSequence}:{}),
       ...(encodedMls(raw.mls, 1048576) ? { mls:raw.mls } : {}),

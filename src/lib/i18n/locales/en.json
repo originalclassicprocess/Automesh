@@ -3444,5 +3444,13 @@
   "m_4e7d502aa4d4": "We will stop transfers on this device and request cancellation of your node copy. Copies already received by participants and other nodes remain and may continue to be delivered.",
   "m_22ac5ecd67b5": "Already received",
   "m_59626800d703": "Some recipients have already saved this message. Cancellation will not remove their copies and may no longer affect delivery.",
-  "m_bfffadfa5572": "All recipients have already saved this message. Cancellation will not remove their copies or stop delivery now."
+  "m_bfffadfa5572": "All recipients have already saved this message. Cancellation will not remove their copies or stop delivery now.",
+  "m_609d32bbc22e": "Show sticker pack",
+  "m_6a34898af349": "Request sticker pack",
+  "m_f7a56a0becbc": "Sticker pack requested",
+  "m_47d3efba27e4": "Already in my stickers",
+  "m_22468b1fafad": "left the group",
+  "m_5c7156c5d411": "added to the group",
+  "m_314b9c9df525": "removed from the group",
+  "m_71038c53bbc4": "Add"
 }

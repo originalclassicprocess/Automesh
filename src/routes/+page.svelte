@@ -64,6 +64,7 @@ import {reusableMedia,reusableAsset,retainMessageMedia,rebaseMediaLibrary,linkCa
 import { preserveSnapshotMediaRefs } from '$lib/chat/snapshot-media';
 import StickerPackCard from'$lib/chat/StickerPackCard.svelte';
 import StickerPackPreview from'$lib/chat/StickerPackPreview.svelte';
+import { installedStickerPack, stickerView } from '$lib/chat/sticker-view';
 import{StickerCacheExchange}from'$lib/chat/sticker-cache-exchange';
 import { importStickerPack, exportStickerPack, isStickerPackFile, type PreparedPack } from '$lib/chat/sticker-pack';
 import MessageTools from '$lib/chat/MessageTools.svelte';
@@ -3707,10 +3708,19 @@ async function galleryAction(action: 'download' | 'share' | 'forward' | 'reply' 
   else if (sessionChats.byPeer[peer]?.contact === 'accepted') startReply(message);
 }
 
-async function galleryStickerAction(action: 'save' | 'request'): Promise<string> {
+async function galleryStickerAction(action: 'save' | 'request' | 'show'): Promise<string> {
   const peer = sessionChats.activePeer, generation = authGeneration, id = galleryId;
   const message = galleryItems[galleryIndex];
   if (!message || message.details?.media?.kind !== 'sticker' || mediaBusy || navigationBusy()) return 'Сейчас действие недоступно.';
+  if (action === 'show') {
+    const pack = installedStickerPack(mediaLibrary, message.details.media.packId);
+    if (!pack) return 'Набор не найден.';
+    const files = await preparedLibraryPack(pack);
+    if (generation !== authGeneration || peer !== sessionChats.activePeer || id !== galleryId) return '';
+    await closeGallery(); await tick();
+    if (generation === authGeneration && peer === sessionChats.activePeer) { receivedPack = {pack, files}; receivedPackPeer = peer; }
+    return '';
+  }
   if (action === 'request') {
     if (message.direction !== 'incoming' || !message.details.media.packId || sessionChats.byPeer[peer]?.contact !== 'accepted') return 'Этот набор нельзя запросить.';
     await requestStickerPack(peer, message.details.media);
@@ -3868,6 +3878,7 @@ async function saveMessageMedia(peer: string, message: ChatEntry): Promise<void>
 async function saveReceivedMedia(bytes: Uint8Array, name: string, details: MessageDetails['media'], current: () => boolean) {
   const media = await prepareMedia(bytes, name);
   if (!current()) return;
+  if (details?.kind === 'sticker' && stickerView(mediaLibrary, media.asset.hash, details, false).owned) { status = 'Уже в моих стикерах'; return; }
   const pack = details?.kind === 'sticker'
     ? await makePack(details.packName ? `${details.packName} · стикер` : 'Мой стикер', [media]) : undefined;
   if (!current()) return;
@@ -3880,7 +3891,7 @@ async function acceptReceivedPack(): Promise<void> {
   catch(e) { status=e instanceof Error?e.message:'Не удалось добавить набор.';throw e; }
 }
 async function requestStickerPack(peer: string, details: NonNullable<MessageDetails['media']>): Promise<void> {
-  if(!details.packId||mediaLibrary.packs.some(p=>p.id===details.packId)||packRequested(sessionChats.byPeer[peer]?.messages??[],details.packId))return;
+  if(!details.packId||!!installedStickerPack(mediaLibrary,details.packId)||packRequested(sessionChats.byPeer[peer]?.messages??[],details.packId))return;
   try { await queueRichMessage(peer,`Можно прислать набор «${details.packName}»?`,{allowForwardAttribution,media:{...details,kind:'pack-request'}}); status='Запрос отправлен. Собеседник решает, присылать ли набор.'; }
   catch(e) { status=e instanceof Error?e.message:'Не удалось отправить запрос.'; }
 }
@@ -6085,7 +6096,7 @@ function wakeGroupConnections(groupId?: string): void {
   }
 }
 
-function sendGroupPost(group: string, text: string, replyTo?: string, file?: File, media?: MessageDetails['media'], mentions?: GroupMention[]): Promise<string> {
+function sendGroupPost(group: string, text: string, replyTo?: string, file?: File, media?: MessageDetails['media'], mentions?: GroupMention[], packRequest?: {id:string;name:string}): Promise<string> {
   return attachmentTasks.track((async () => {
     const controller = groupController;
     if (!controller || activeGroup?.id !== group || navigationBusy()) throw new Error('group_inactive');
@@ -6100,7 +6111,7 @@ function sendGroupPost(group: string, text: string, replyTo?: string, file?: Fil
         attachment = { ...cleaned, mime:cleaned.mime.slice(0, 100), ...(media ? { details:{ media } } : {}) };
       }
       if (groupController !== controller || activeGroup?.id !== group || navigationBusy()) throw new Error('group_inactive');
-      const id = await controller.send(group, text, replyTo, attachment, mentions);
+      const id = await controller.send(group, text, replyTo, attachment, mentions, false, packRequest);
       wakeGroupConnections(group);
       courierDelivery?.wake();
       return id;
@@ -6150,7 +6161,7 @@ async function retryGroupMessages(group:string,ids:string[]):Promise<void> {
         if(entry.file&&!bytes)throw Error('group_file_unavailable');
         if(controller!==groupController)throw Error('group_inactive');
         await controller.send(group,entry.text,room.entries.some(value=>value.id===entry.replyTo&&!value.hidden)?entry.replyTo:undefined,
-          entry.file&&bytes?{bytes,name:entry.file.name,mime:entry.file.mime,details:entry.file.details}:undefined,entry.mentions,entry.forwarded);
+          entry.file&&bytes?{bytes,name:entry.file.name,mime:entry.file.mime,details:entry.file.details}:undefined,entry.mentions,entry.forwarded,entry.packRequest);
       }finally{bytes?.fill(0);}
     }else{
       await controller.setTransfersStopped(group,[id],false);
@@ -6204,13 +6215,13 @@ async function sendGroupSticker(group: string, asset: MediaAsset, pack: StickerP
   return id;
 }
 
-async function shareGroupPack(group: string, pack: StickerPack): Promise<void> {
+async function shareGroupPack(group: string, pack: StickerPack, replyTo?:string): Promise<void> {
   const generation = authGeneration;
   const zip = exportStickerPack(pack, await preparedLibraryPack(pack));
   if (generation !== authGeneration || activeGroup?.id !== group) throw new Error('Чат изменился.');
   // A regular archive remains readable by clients that predate group pack previews.
   const file = new File([zip as BlobPart], `${safeFileName(pack.name)}.automesh-stickers.zip`, { type:'application/zip' });
-  await sendGroupPost(group, '', undefined, file);
+  await sendGroupPost(group, '', replyTo, file);
   status = 'Набор добавлен в очередь файлов.';
 }
 
@@ -6226,7 +6237,12 @@ async function previewGroupPack(group: string, entry: GroupEntry): Promise<Prepa
 }
 
 async function openGroupPack(group: string, entry: GroupEntry) {
-  try { receivedPack = await previewGroupPack(group, entry); receivedPackPeer = group; }
+  try {
+    const generation = authGeneration;
+    const installed = installedStickerPack(mediaLibrary, entry.file?.details?.media?.packId);
+    const value = installed ? {pack:installed, files:await preparedLibraryPack(installed)} : await previewGroupPack(group, entry);
+    if (generation === authGeneration && activeGroup?.id === group) { receivedPack = value; receivedPackPeer = group; }
+  }
   catch (error) { status = error instanceof Error ? error.message : 'Не удалось добавить набор.'; }
 }
 
@@ -6243,16 +6259,21 @@ async function saveGroupMedia(group: string, entry: GroupEntry): Promise<string>
 
 function canRequestGroupPack(entry: GroupEntry): boolean {
   const media = entry.file?.details?.media;
-  return entry.from !== address && media?.kind === 'sticker' && !!media.packId &&
-    sessionChats.byPeer[entry.from]?.contact === 'accepted' &&
-    !mediaLibrary.packs.some(pack => pack.id === media.packId) &&
-    !packRequested(sessionChats.byPeer[entry.from].messages, media.packId);
+  return entry.from !== address && media?.kind === 'sticker' && !!media.packId && !!activeGroup?.mls &&
+    !installedStickerPack(mediaLibrary, media.packId) &&
+    !activeGroup.entries.some(item => !item.hidden && item.from === address && item.packRequest?.id === media.packId);
 }
-
 async function requestGroupPack(entry: GroupEntry): Promise<string> {
-  if (!canRequestGroupPack(entry) || navigationBusy()) return 'Сейчас действие недоступно.';
-  await requestStickerPack(entry.from, entry.file!.details!.media!);
-  return status;
+  const group = activeGroup?.id, media = entry.file?.details?.media;
+  if (!group || !media?.packId || !canRequestGroupPack(entry) || navigationBusy()) return 'Сейчас действие недоступно.';
+  await sendGroupPost(group, `Можно прислать набор «${media.packName ?? 'Стикеры'}»?`, entry.id, undefined, undefined, undefined,
+    {id:media.packId, name:media.packName ?? 'Стикеры'});
+  return 'Стикерпак запрошен';
+}
+async function answerGroupPack(group:string, entry:GroupEntry):Promise<void> {
+  const pack = installedStickerPack(mediaLibrary, entry.packRequest?.id);
+  if (!pack || activeGroup?.id !== group) throw Error('Набор не найден.');
+  await shareGroupPack(group, pack, entry.id);
 }
 
 async function createClosedGroup(title: string, peers: string[]): Promise<string> {
@@ -6940,7 +6961,7 @@ async function changePassword(): Promise<void> {
   {/if}
   {#if receivedPack}
     {#key receivedPack.pack.id}
-      <StickerPackPreview value={receivedPack} installed={mediaLibrary.packs.some(p=>p.id===receivedPack!.pack.id)} busy={mediaBusy}
+      <StickerPackPreview value={receivedPack} installed={!!installedStickerPack(mediaLibrary,receivedPack!.pack.id)} busy={mediaBusy}
         canSend={activeGroup?.id === receivedPackPeer && !!activeGroup.mls ||
           sessionChats.activePeer===receivedPackPeer&&sessionChats.byPeer[receivedPackPeer]?.contact==='accepted'}
         onAdd={acceptReceivedPack} onSend={sendPreviewSticker} onClose={backWithinApp}/>
@@ -7574,7 +7595,7 @@ async function changePassword(): Promise<void> {
             previewPack={entry => previewGroupPack(groupId, entry)}
             openPack={entry => void openGroupPack(groupId, entry)}
             saveMedia={entry => saveGroupMedia(groupId, entry)}
-            canRequestPack={canRequestGroupPack} requestPack={requestGroupPack}
+            canRequestPack={canRequestGroupPack} requestPack={requestGroupPack} answerPack={entry => answerGroupPack(groupId,entry)}
             openProfile={peer => void openPeerCard(peer)}
             forward={entries => openGroupForward(activeGroup!, entries)}
             forwardDone={groupForwardDone}
@@ -7833,10 +7854,10 @@ async function changePassword(): Promise<void> {
         </div>
         {#if galleryId && galleryIndex >= 0}
           <MediaViewer id={galleryId} name={galleryItems[galleryIndex].file?.name ?? 'Медиа'}
-            sticker={galleryItems[galleryIndex].details?.media?.kind === 'sticker' ? {
-              packName: galleryItems[galleryIndex].details?.media?.packName,
-              canRequest: galleryItems[galleryIndex].direction === 'incoming' && !!galleryItems[galleryIndex].details?.media?.packId && activeConversation.contact === 'accepted'&&!mediaLibrary.packs.some(p=>p.id===galleryItems[galleryIndex].details?.media?.packId)&&!packRequested(activeConversation.messages,galleryItems[galleryIndex].details!.media!.packId!)
-            } : undefined} onStickerAction={galleryStickerAction}
+            sticker={galleryItems[galleryIndex].details?.media?.kind === 'sticker' ? stickerView(mediaLibrary,
+              galleryItems[galleryIndex].file!.sha256, galleryItems[galleryIndex].details!.media!,
+              galleryItems[galleryIndex].direction === 'incoming' && activeConversation.contact === 'accepted',
+              packRequested(activeConversation.messages,galleryItems[galleryIndex].details!.media!.packId ?? '')) : undefined} onStickerAction={galleryStickerAction}
             fileInfo={{ size: galleryItems[galleryIndex].file!.size, mime: galleryItems[galleryIndex].file!.mime,
               timestamp: galleryItems[galleryIndex].timestamp,
               sender: galleryItems[galleryIndex].from === address ? 'Вы' : contactName(galleryItems[galleryIndex].from),

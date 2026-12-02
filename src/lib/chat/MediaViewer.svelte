@@ -4,16 +4,18 @@
   import { onMount } from 'svelte';
   import { formatBytes } from '$lib/application/storage-summary';
   import ChatIcon from './ChatIcon.svelte';
+  import type { StickerView } from './sticker-view';
   let { id, name, kind, url, failed, index, count, fileInfo, sticker, onStickerAction, onMove, onClose, onAction, canReply = true, canForward = true, canShare = true, actionsDisabled = false }:
     { id: string; name: string; kind: 'image' | 'video'; url?: string; failed?: boolean;
       fileInfo: { size: number; mime: string; timestamp: number; sender: string; senderAddress: string };
-      sticker?: { packName?: string; canRequest: boolean };
-      onStickerAction?(action: 'save' | 'request'): Promise<string>;
+      sticker?: StickerView;
+      onStickerAction?(action: 'save' | 'request' | 'show'): Promise<string>;
       index: number; count: number; onMove(direction: -1 | 1): void; onClose(): void;
       onAction(action: 'download' | 'share' | 'forward' | 'reply' | 'show-in-chat'): void;
       canReply?: boolean; canForward?: boolean; canShare?: boolean; actionsDisabled?: boolean } = $props();
   let dialog: HTMLDialogElement;
   let visible = $state(true);
+  let mounted = false;
   let player = $state<HTMLVideoElement>();
   let decodeError = $state(false);
   let actionsOpen = $state(false);
@@ -38,15 +40,15 @@
   function closeActions() { infoOpen = false; actionsOpen = false; scheduleHide(); }
   function dismissPanel() { if (infoOpen) infoOpen = false; else closeActions(); }
   function action(value: 'download' | 'share' | 'forward' | 'reply' | 'show-in-chat') { closeActions(); onAction(value); }
-  async function stickerAction(value: 'save' | 'request') {
+  async function stickerAction(value: 'save' | 'request' | 'show') {
     if (!sticker || !onStickerAction || stickerWorking || actionsDisabled) return;
     const openedId = id;
     stickerWorking = true; stickerNotice = ''; visible = true; clearTimeout(timer);
     try {
       const notice = await onStickerAction(value);
-      if (id === openedId) stickerNotice = notice;
-    } catch { if (id === openedId) stickerNotice = 'Не удалось выполнить действие. Попробуйте ещё раз.'; }
-    finally { stickerWorking = false; scheduleHide(); }
+      if (mounted && id === openedId) stickerNotice = notice;
+    } catch { if (mounted && id === openedId) stickerNotice = 'Не удалось выполнить действие. Попробуйте ещё раз.'; }
+    finally { stickerWorking = false; if (mounted) scheduleHide(); }
   }
   function move(direction: -1 | 1) { player?.pause(); onMove(direction); if (visible) scheduleHide(); }
   function key(event: KeyboardEvent) {
@@ -85,11 +87,18 @@
   }
   $effect(() => { id; decodeError=false; actionsOpen=false; infoOpen=false; stickerNotice=''; });
   onMount(() => {
+    mounted = true;
     const previous = document.activeElement as HTMLElement | null;
     dialog.showModal(); dialog.focus(); scheduleHide();
-    return () => { clearTimeout(timer); player?.pause(); dialog.close(); if (previous?.isConnected) previous.focus({preventScroll:true}); };
+    return () => { mounted = false; clearTimeout(timer); player?.pause(); dialog.close(); if (previous?.isConnected) previous.focus({preventScroll:true}); };
   });
 </script>
+{#snippet stickerButtons(tabindex: number)}
+  {#if sticker && !sticker.owned}<button disabled={actionsDisabled || stickerWorking} {tabindex} onclick={() => void stickerAction('save')}><span aria-hidden="true">♡</span>{$i18n.text("Добавить")}</button>{/if}
+  {#if sticker?.packAction === 'show'}<button disabled={actionsDisabled || stickerWorking} {tabindex} onclick={() => void stickerAction('show')}><ChatIcon name="search" />{$i18n.text("Показать стикерпак")}</button>
+  {:else if sticker?.packAction === 'request'}<button disabled={actionsDisabled || stickerWorking || sticker.requestDisabled} {tabindex} onclick={() => void stickerAction('request')}><ChatIcon name="send" />{$i18n.text(sticker.requestPending ? "Стикерпак запрошен" : "Запросить стикерпак")}</button>{/if}
+  {#if sticker?.owned && !sticker.packAction}<span class="sticker-owned">{$i18n.text("Уже в моих стикерах")}</span>{/if}
+{/snippet}
 <dialog bind:this={dialog} class:controls-hidden={!visible} class:sticker-view={!!sticker} aria-label={sticker ? $i18n.text("Просмотр стикера") : $i18n.text("Просмотр фото и видео")} tabindex="-1"
   oncancel={event => { event.preventDefault(); if (actionsOpen) dismissPanel(); else onClose(); }} onkeydown={key}
   onpointerdown={start} onpointerup={end} onpointercancel={event => {touches.delete(event.pointerId); pointer = null; scheduleHide();}}>
@@ -122,10 +131,9 @@
     <div class="sticker-bar" aria-hidden={!visible}>
       {#if sticker.packName}<p class="pack-name">{sticker.packName}</p>{/if}
       <div class="actions-grid">
-        <button disabled={actionsDisabled || stickerWorking} tabindex={visible ? 0 : -1} onclick={() => void stickerAction('save')}><span aria-hidden="true">♡</span>{$i18n.text("В мои стикеры")}</button>
-        {#if sticker.canRequest}<button disabled={actionsDisabled || stickerWorking} tabindex={visible ? 0 : -1} onclick={() => void stickerAction('request')}><ChatIcon name="send" />{$i18n.text("Запросить набор")}</button>{/if}
+        {@render stickerButtons(visible ? 0 : -1)}
       </div>
-      {#if stickerWorking || stickerNotice}<p class="sticker-notice" role="status">{stickerWorking ? $i18n.text("Подождите…") : stickerNotice}</p>{/if}
+      {#if stickerWorking || stickerNotice}<p class="sticker-notice" role="status">{stickerWorking ? $i18n.text("Подождите…") : $i18n.system(stickerNotice)}</p>{/if}
     </div>
   {/if}
   {#if actionsOpen}
@@ -146,8 +154,7 @@
       {:else}
       <div class="actions-grid">
         {#if sticker}
-          <button disabled={actionsDisabled || stickerWorking} onclick={() => void stickerAction('save')}><span aria-hidden="true">♡</span>{$i18n.text("В мои стикеры")}</button>
-          {#if sticker.canRequest}<button disabled={actionsDisabled || stickerWorking} onclick={() => void stickerAction('request')}><ChatIcon name="send" />{$i18n.text("Запросить набор")}</button>{/if}
+          {@render stickerButtons(0)}
         {/if}
         <button disabled={actionsDisabled} onclick={() => action('download')}><ChatIcon name="download" />{$i18n.text("Скачать")}</button>
         {#if canShare}<button disabled={actionsDisabled} onclick={() => action('share')}><ChatIcon name="share" />{$i18n.text("Поделиться")}</button>{/if}
@@ -156,7 +163,7 @@
         <button class="show-in-chat" disabled={actionsDisabled} onclick={() => action('show-in-chat')}><ChatIcon name="chat" />{$i18n.text("Показать в чате")}</button>
         <button onclick={() => infoOpen = true}><ChatIcon name="info" />{$i18n.text("О файле")}</button>
       </div>
-      {#if sticker && (stickerWorking || stickerNotice)}<p class="sticker-notice" role="status">{stickerWorking ? $i18n.text("Подождите…") : stickerNotice}</p>{/if}
+      {#if sticker && (stickerWorking || stickerNotice)}<p class="sticker-notice" role="status">{stickerWorking ? $i18n.text("Подождите…") : $i18n.system(stickerNotice)}</p>{/if}
       {/if}
     </section>
   {/if}

@@ -43,12 +43,16 @@ complete because only one of its additions is implemented.
    - Hosting validation cause reproduced and fixed with bounded asset retention;
      operator regressions passed. Run one release/deployment for this finished
      package after the full gates. Record checked and unchecked scenarios explicitly.
-5. Participants/settings: review rename/avatar, participant cards, invitation,
+5. Participants/settings: prepared without release — durable centered notices for
+   confirmed admission/removal/leave, with account links and signed leave replay.
+   Review rename/avatar, participant cards, invitation,
    exclusion, leave/owner transfer while offline, nickname/avatar propagation.
    Some mechanics already exist; do not mark the entire stage verified yet.
 6. Notifications/unread: ordinary/mention alerts, mute/mentions-only, counters,
    first-unread navigation and idempotent notifications.
-7. Media parity: gallery/files/links, voice messages through the existing
+7. Media parity: prepared without release — shared sticker ownership checks,
+   installed-pack viewing/sending and in-group pack requests/responses.
+   Gallery/files/links, voice messages through the existing
    recorder, identical sticker/GIF/player/menu behavior. Reuse shared components.
 8. Combined physical acceptance: iPhone, iPad, Android, PC; home/server node,
    offline sender, several files, network changes, background/lock, restored
@@ -68,3 +72,20 @@ complete because only one of its additions is implemented.
   partial chunks, autoload revival or false durable acknowledgement.
 - At 320/390 px: shared menu, action counters, cancellation warning, progress,
   scrolling and tall media. Keep component fixtures distinct from device tests.
+
+## Prepared follow-up (not released)
+
+Sticker viewer and membership-notice work is on a separate local branch; the
+published app and node versions are unchanged. Shared viewer/pack components
+serve personal and group chats. Group pack requests use signed encrypted posts
+inside the group, including when participants are not personal contacts.
+
+Checks: 87 group/media tests passed; the 11 directly affected tests were rerun
+successfully after final validation changes. Svelte check: zero errors/warnings;
+translation catalogs/references passed. Chromium browser fixtures at 320/390 px
+exercise both chats, ownership vs byte cache, both viewer action areas,
+request/add, installed-pack preview and sending, group request/pack reply,
+standalone stickers, membership account links, and overflow/runtime errors.
+Membership replay tests include missed commits, removals, voluntary exits,
+reload and duplicate prevention. Physical iPhone/iPad acceptance and a full
+release pipeline have not been performed for this unreleased follow-up.

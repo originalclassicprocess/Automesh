@@ -1,3 +1,4 @@
+import { restoreMembershipEvents } from './membership-events';
 import type { IdentityProvider } from '$lib/identity/identity';
 import { acceptGroupWelcome, applyGroupChange, createGroupChange, signMembership, validateJoinKey, verifyMembership } from './mls';
 import { GROUP_CHANGE_HISTORY, MAX_GROUPS, MAX_GROUP_MEMBERS, parseGroupFrame,
@@ -47,7 +48,7 @@ export class GroupMembership {
   async leave(room: GroupRoom, successor?: string, forget = false) {
     const { self, identity } = this.port;
     if (room.departed || room.leaving || !room.members.includes(self)) throw new Error('group_change_unavailable');
-    if (forget) room = { ...room, entries:[], actions:undefined, composerDraft:undefined };
+    if (forget) room = { ...room, entries:[], actions:undefined, composerDraft:undefined, membershipEvents:undefined };
     if (!room.mls) {
       if (room.owner === self && !forget) throw new Error('group_change_unavailable');
       await this.port.save({ ...room, departed:self, draft:undefined, plan:undefined, keys:{}, offer:undefined }, forget);
@@ -121,7 +122,10 @@ export class GroupMembership {
     const leaving = !removed && room.leaving ? await signMembership({
       type:'group-leave', group:room.id, epoch, by:this.port.self,
     }, this.port.identity) : undefined;
-    const next = { ...room, mls, epoch, owner:plan.nextOwner, members:plan.members, leaving,
+    const leave = !plan.key ? (room.leaving?.by === plan.target ? room.leaving : room.leaves?.find(value => value.by === plan.target && value.epoch === plan.epoch)) : undefined;
+    const event = {id:plan.change,epoch,kind:plan.key ? 'added' as const : leave || plan.target === plan.owner ? 'left' as const : 'removed' as const,
+      actor:plan.owner,target:plan.target,actorName:room.profiles?.[plan.owner]?.nickname,targetName:room.profiles?.[plan.target]?.nickname};
+    const next = { ...room, mls, epoch, membershipEvents:restoreMembershipEvents([...(room.membershipEvents ?? []),event]), owner:plan.nextOwner, members:plan.members, leaving,
       departed:removed ? this.port.self : undefined, offer:undefined, draft:undefined, keys:{}, plan:undefined,
       memberEpochs:Object.fromEntries(plan.members.map(peer => [
         peer, peer === this.port.self ? epoch : peer === plan.target ? plan.epoch : room.memberEpochs?.[peer] ?? 1,
@@ -130,26 +134,27 @@ export class GroupMembership {
       welcomeProof:removed ? undefined : room.welcomeProof, leaves:undefined,
       entries:room.entries.map(entry => ({ ...entry, audience:groupAudience(room, entry) })),
       actions:room.actions?.filter(entry => entry.action?.kind !== 'pin' || plan.members.includes(entry.from)),
-      changes:[...(room.changes ?? []), { plan, commit, previous }].slice(-GROUP_CHANGE_HISTORY) };
+      changes:[...(room.changes ?? []), { plan, commit, previous, ...(leave ? {leave} : {}) }].slice(-GROUP_CHANGE_HISTORY) };
     await this.port.save(next);
     if (removed) return;
     for (const peer of new Set([...previous, ...next.members])) {
-      if (peer !== this.port.self) void this.sendChange(peer, plan, commit);
+      if (peer !== this.port.self) void this.sendChange(peer, plan, commit, leave);
     }
     if (leaving) this.relay(next, leaving);
     this.port.changed(next);
   }
 
-  private async sendChange(peer: string, plan: GroupPlan, commit: GroupCommit) {
+  private async sendChange(peer: string, plan: GroupPlan, commit: GroupCommit, leave?:GroupLeave) {
+    if (leave) await this.port.deliver(peer,leave);
     await this.port.deliver(peer, plan);
     await this.port.deliver(peer, commit);
   }
 
   async sync(room: GroupRoom, peer: string, knownEpoch = 0) {
     if (room.departed) return;
-    for (const { plan, commit, previous } of room.changes ?? []) {
+    for (const { plan, commit, previous, leave } of room.changes ?? []) {
       if (plan.epoch >= knownEpoch && (previous.includes(peer) || plan.target === peer))
-        await this.sendChange(peer, plan, commit);
+        await this.sendChange(peer, plan, commit, leave);
     }
     if (room.owner === this.port.self && room.offer?.target === peer && !room.plan) await this.port.deliver(peer, room.offer);
     if (!room.mls && room.offer && room.draft && peer === room.owner) {
@@ -172,6 +177,14 @@ export class GroupMembership {
       return;
     }
     if (!room || room.departed) return;
+    if (frame.type === 'group-leave' && frame.epoch < epochOf(room)) {
+      const change = room.changes?.find(value => value.plan.epoch === frame.epoch && !value.plan.key && value.plan.target === frame.by);
+      if (change && !change.leave && change.previous.includes(frame.by) && await verifyMembership(frame,frame.by)) {
+        await this.port.save({...room, changes:room.changes?.map(value => value === change ? {...value,leave:frame} : value),
+          membershipEvents:room.membershipEvents?.map(value => value.id === change.plan.change ? {...value,kind:'left' as const} : value)});
+      }
+      return;
+    }
     if (frame.epoch !== epochOf(room)) {
       // A missed Welcome may still be needed by someone removed in a later epoch.
       if (frame.type === 'group-join' && room.changes?.some(({ plan }) =>
@@ -221,7 +234,7 @@ export class GroupMembership {
       matches(offer, room?.offer) || !await verifyMembership(offer, offer.owner)) return;
     if ((!room || room.departed) && this.port.rooms().filter(item => !item.departed).length >= MAX_GROUPS) return;
     await this.port.save({ id:offer.group, title:offer.title, owner:offer.owner, members:offer.members, offer,
-      epoch:offer.epoch, keys:{}, entries:room?.entries ?? [], activityAt:Date.now() });
+      epoch:offer.epoch, keys:{}, entries:room?.entries ?? [], membershipEvents:room?.membershipEvents, activityAt:Date.now() });
   }
 
   private async receivePlan(room: GroupRoom, plan: GroupPlan) {
