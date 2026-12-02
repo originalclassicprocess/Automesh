@@ -1864,7 +1864,7 @@ function contactPhoto(accountId: string): string {
   if(accountId===address)return selfAvatar;
   const claim=groupRooms.filter(room=>groupVisible(room)&&room.members.includes(accountId)).flatMap(room=>room.appearance??[])
     .filter(a=>a.kind==='avatar'&&a.by===accountId).sort((a,b)=>b.revision-a.revision)[0];
-  return claim?.photo??peerAvatars[accountId]??'';
+  return peerAvatars[accountId]??claim?.photo??'';
 }
 
 function publishAvatar(activeChat: ChatService, peer: string): void {
