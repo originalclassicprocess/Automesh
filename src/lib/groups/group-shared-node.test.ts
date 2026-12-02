@@ -267,7 +267,8 @@ it('a different group member backs up the author’s verified P2P file once, pay
     const status=await f.api(1,'/outbox/status',{});
     expect(status.quota).toMatchObject({profileMessages:1,profileFiles:1,groupOwn:0,groupRelayed:1});
     const record=f.service.courier.groups.records.values().next().value;
-    expect(Object.keys(record.receipts)).toEqual([f.accounts[1].address]);
+    expect([...new Set([...Object.keys(record.receipts),...Object.keys(record.directReceipts??{})])]).toEqual([f.accounts[1].address]);
+    expect(record.directReceipts[f.accounts[1].address].state).toBe('saved');
     await f.sourceFor(2,1);const receiver=f.worker(2);await f.poll(receiver);await f.poll(receiver);
     expect(await f.groups[2].readFile(f.group,hash)).toEqual(bytes);
     expect(f.service.courier.attachments.stats().files).toBe(0);expect(f.service.courier.groups.stats().reservedMessages).toBe(0);
@@ -299,6 +300,9 @@ it('recovers a relay self-receipt after disconnect between node file commit and 
     const bytes=new Uint8Array(2048).fill(19),id=await f.groups[0].send(f.group,'Relay interrupted',undefined,{name:'relay-interrupted.bin',mime:'application/octet-stream',bytes});
     await vi.waitFor(()=>expect(f.rooms[1][0].entries.some(e=>e.id===id)).toBe(true));
     const hash=f.rooms[0][0].entries.find(e=>e.id===id)!.hash;await f.groups[1].obtainFile(f.group,hash);
+    // Retain coverage for a file saved by an older client without a portable
+    // P2P proof: it must still reconcile the custodian-bound node self-receipt.
+    f.rooms[1]=restoreGroups(f.rooms[1].map(room=>({...room,entries:room.entries.map(entry=>({...entry,savedReceipts:undefined}))})));
     f.offline();await new Promise(resolve=>setTimeout(resolve,2100));
     f.states[1]={...f.states[1],node:f.source,enabled:true};f.interruptSelfReceipt();const initial=f.worker(1);await f.poll(initial);initial.stop();
     let record=f.service.courier.groups.records.values().next().value;

@@ -8,7 +8,7 @@ const vite=spawn(process.execPath,['node_modules/vite/bin/vite.js','--host','127
 vite.stderr.pipe(process.stderr);let browser;
 try{
   await Promise.race([once(vite.stdout,'data'),once(vite,'exit').then(()=>{throw Error('Vite exited');})]);
-  browser=await chromium.launch(process.env.AUTOMESH_CHROMIUM_EXECUTABLE?{executablePath:process.env.AUTOMESH_CHROMIUM_EXECUTABLE}:{});
+  browser=await chromium.launch({...(process.env.AUTOMESH_CHROMIUM_EXECUTABLE?{executablePath:process.env.AUTOMESH_CHROMIUM_EXECUTABLE}:{}),args:['--use-fake-device-for-media-stream','--use-fake-ui-for-media-stream']});
   for(const width of process.env.AUTOMESH_UI_WIDTH ? [Number(process.env.AUTOMESH_UI_WIDTH)] : [320,390]){
     const context=await browser.newContext({locale:'ru-RU',viewport:{width,height:900},isMobile:true,hasTouch:true});
     await context.routeWebSocket('**/*',socket=>socket.close());
@@ -71,7 +71,7 @@ try{
         mediaLibrary:{assets:prepared.map(f=>f.asset),packs:[pack],gifs:[],cached:prepared.map(f=>f.asset.hash)},
       },files[0]);
       controllers.forEach(c=>c.close());accounts.forEach(a=>{a.identitySeed.fill(0);a.provider.dispose();});
-      return {incomingRequest,groupIds,personalIds:personal.map(m=>m.id),group,peer:accounts[1].accountId,packId:pack.id};
+      return {avatarBytes:Array.from(prepared[0].bytes),incomingRequest,groupIds,personalIds:personal.map(m=>m.id),group,peer:accounts[1].accountId,packId:pack.id};
     },password);
     async function login(){await page.reload();await page.getByLabel('Пароль',{exact:true}).fill(password);await page.getByRole('button',{name:'Войти',exact:true}).click();}
     async function back(){await page.locator('.chat-back').click();}
@@ -114,8 +114,50 @@ try{
       await page.screenshot({path:`.release/sticker-${mode}-${width}.png`});
       await viewer.getByRole('button',{name:'Закрыть просмотр',exact:true}).click();
       assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth+1));
+      if(mode==='group'){
+        assert.equal(await page.getByRole('button',{name:'Догрузить сообщения',exact:true}).count(),0);
+        await page.getByRole('button',{name:'Участники группы',exact:true}).click();
+        let members=page.getByRole('dialog',{name:'Участники группы',exact:true});
+        await members.getByRole('button',{name:'Изменить имя',exact:true}).click();
+        await members.getByLabel('Название группы',{exact:true}).fill('Группа после изменения');
+        await members.getByRole('button',{name:'Сохранить',exact:true}).click();
+        await page.locator('.chat-heading .peer-heading strong').filter({hasText:'Группа после изменения'}).waitFor();
+        await members.getByRole('button',{name:'Изменить имя',exact:true}).click();
+        await members.locator('.avatar-editor input[type=file]').setInputFiles({name:'group.png',mimeType:'image/png',buffer:Buffer.from(expected.avatarBytes)});
+        const crop=page.getByRole('dialog',{name:'Фото профиля',exact:true});await crop.getByRole('button',{name:'Сохранить',exact:true}).click();
+        await crop.waitFor({state:'detached'});await page.locator('.chat-heading img.photo').waitFor();
+        // The current group and list both read the same persisted settings.
+        await members.getByRole('button',{name:'Закрыть',exact:true}).click();
+        await page.getByRole('button',{name:'Записать голосовое сообщение',exact:true}).click();
+        await page.getByRole('button',{name:'Остановить запись и прослушать',exact:true}).waitFor();
+        await page.waitForTimeout(1000);await page.getByRole('button',{name:'Остановить запись и прослушать',exact:true}).click();
+        await page.getByRole('button',{name:'Удалить запись',exact:true}).click();
+        await page.getByRole('button',{name:'Записать голосовое сообщение',exact:true}).click();
+        await page.getByRole('button',{name:'Остановить запись и прослушать',exact:true}).waitFor();await page.waitForTimeout(1000);
+        await page.getByRole('button',{name:'Остановить запись и прослушать',exact:true}).click();
+        await page.getByRole('button',{name:'Отправить голосовое сообщение',exact:true}).click();
+        await page.getByRole('button',{name:'Записать голосовое сообщение',exact:true}).waitFor();
+        await page.getByRole('button',{name:'Участники группы',exact:true}).click();
+        members=page.getByRole('dialog',{name:'Участники группы',exact:true});await members.getByRole('button',{name:'Вложения',exact:true}).click();
+        const library=page.getByRole('dialog',{name:'Вложения',exact:true});await library.getByRole('button',{name:'Аудио',exact:true}).click();
+        await library.locator('.file-name').filter({hasText:'voice-'}).waitFor();
+        await library.getByRole('button',{name:'Ссылки',exact:true}).click();await library.getByText('В этой категории пока нет вложений.',{exact:true}).waitFor();
+        assert.ok(await library.evaluate(node=>node.scrollWidth<=node.clientWidth+1));
+        await page.screenshot({path:`.release/group-package-library-${width}.png`});
+        await library.getByRole('button',{name:'Закрыть',exact:true}).click();
+        assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth+1));
+        await page.screenshot({path:`.release/group-package-chat-${width}.png`});
+      }
+      if(mode==='personal'){
+        await page.locator('.chat-heading .peer-heading').click();
+        await page.locator('.contact-card .links').getByRole('button',{name:/^Вложения/}).click();
+        await page.locator('.contact-card').getByRole('button',{name:'Стикеры',exact:true}).click();
+        assert.ok(await page.locator('.contact-card .media-item').count()>0);
+        assert.ok(await page.locator('.contact-card').evaluate(node=>node.scrollWidth<=node.clientWidth+1));
+        await page.getByRole('button',{name:'← Назад',exact:true}).click();
+      }
       await back();
     }
-    assert.deepEqual(errors,[]);await context.close();console.log(`Chromium ${width}: group/personal ownership, cached-only addition, pack preview/send, request, standalone, membership links and no overflow/errors.`);
+    assert.deepEqual(errors,[]);await context.close();console.log(`Chromium ${width}: group/personal ownership, cached-only addition, pack preview/send, request, standalone, membership links, group settings/photo, real fake-device voice record/cancel/send, shared attachment categories and no overflow/errors.`);
   }
 }finally{await browser?.close();vite.kill();}

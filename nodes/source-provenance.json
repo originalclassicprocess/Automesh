@@ -1,7 +1,7 @@
 {
   "repository": "originalclassicprocess/automesh-nodes",
-  "commit": "ce1639bdf642676669f5e425e2222b4410ebaac4",
-  "version": "0.4.23",
+  "commit": "af2f36a38c7651dc5d62abeb9079cca7fc3b3622",
+  "version": "0.4.24",
   "files": [
     {
       "path": ".github/CODEOWNERS",
@@ -37,7 +37,7 @@
     },
     {
       "path": "CHANGELOG.md",
-      "sha256": "4ae964e8e176418e64a95f252920886f38ed869d9e1d7555a9c87e353741c874"
+      "sha256": "23af6ace317c94ea5a4bf6f9e4cd1e23338109fcb096eefc782457a42a6a9acf"
     },
     {
       "path": "CONTRIBUTING.md",
@@ -313,11 +313,11 @@
     },
     {
       "path": "package-lock.json",
-      "sha256": "dc5ad88203bb89485d1a55aa0862359cc87b4b66e289e0aef7e3ee7a2273300e"
+      "sha256": "1d3f9bae46e1fe7b08206a89a36f94dbb241ed034058d5490b63227cfb9f7c65"
     },
     {
       "path": "package.json",
-      "sha256": "b5ff2c822e8e495db22d8f9f66e8a3275c3aa7b31766334eb632f56392a0f1d2"
+      "sha256": "356e830646a8723931543792e71c58200b970cff78c50fe065ef5399db724ac3"
     },
     {
       "path": "packages/deployment/src/defaults.js",
@@ -357,7 +357,7 @@
     },
     {
       "path": "packages/protocol/src/group-queue.js",
-      "sha256": "91852aebaec85204a8239208a2f72401588f0fa1f6f2077f946f336f1d7c7ae1"
+      "sha256": "7c59577d7f29c2e5b20035e78fd87f0e0736a903daf92c8bca23aa4950725bf5"
     },
     {
       "path": "packages/protocol/src/index.js",
@@ -385,7 +385,7 @@
     },
     {
       "path": "packages/runtime/src/application.js",
-      "sha256": "5e2fb4b3a0ded18647cc5568d8eb90dbbb16911747d76a62e80ddc7b6043c198"
+      "sha256": "2648d592ace0449f702b1ffc570f064d44514af12b45da0eef237b1eebf3e90e"
     },
     {
       "path": "packages/runtime/src/attachments.js",
@@ -397,7 +397,7 @@
     },
     {
       "path": "packages/runtime/src/courier.js",
-      "sha256": "07706ca68fe71cfcb47b057d9ac670563534992c6c17c427310fc31038c4637d"
+      "sha256": "757a3a2e6c88aa75bee6d52f4257a542f9d525412868cf4a18e583044537adcd"
     },
     {
       "path": "packages/runtime/src/devices.js",
@@ -408,8 +408,12 @@
       "sha256": "4e65e7b4f7051927ae18aebce401a08649cf28d32384159a40b669450ad6e5dd"
     },
     {
+      "path": "packages/runtime/src/group-direct-receipts.js",
+      "sha256": "3a0f7913210f6cab91c2ad2682f16a38de232f1e39e57573699e0daca37fef32"
+    },
+    {
       "path": "packages/runtime/src/group-queue.js",
-      "sha256": "84e7b87fd803be2efa2a6e9f1e5ff6fb30ee678599d2ae053281ba4d0c11b6f6"
+      "sha256": "4baf8ccf31e132e6dd22331f1b7a99a24fe44112daf29379b944e0393adff7be"
     },
     {
       "path": "packages/runtime/src/index.js",
@@ -429,7 +433,7 @@
     },
     {
       "path": "packages/runtime/src/notification-wakes.js",
-      "sha256": "a15b3ed16e2c8d0edc9f8b53b4ce2f6f6cc740fc801c007d455a037c37c30d6d"
+      "sha256": "ad103eac64d6ed78b5398635db5124cc1b449cf5ec346d7e146c3d1895f69887"
     },
     {
       "path": "packages/runtime/src/panel.js",
@@ -553,7 +557,7 @@
     },
     {
       "path": "test/group-queue.test.mjs",
-      "sha256": "db8bf1d423b06a112b55be6b3ff4750e54389e0fb80e3c39c7e1e6d0a2d1769d"
+      "sha256": "0127c0a51be9d4d913f3b07e416b19f141740b8c67146af44a2fd26fdf5f45ba"
     },
     {
       "path": "test/introduction.test.mjs",
@@ -565,7 +569,7 @@
     },
     {
       "path": "test/notification-wakes.test.mjs",
-      "sha256": "c9c958416e576ce1a823e443750099e6d07374f67d98ac12613ce1a443fbfb07"
+      "sha256": "16106efa8ff38483d11717e80e0c487b1ec6a82fa3ab9bf1a8655c1abda83fed"
     },
     {
       "path": "test/panel-ui.test.mjs",

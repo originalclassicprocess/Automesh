@@ -1,5 +1,33 @@
 # Group chat completion plan
 
+## Next package — prepared 0.5.43 / node 0.4.24, not deployed
+
+The user accepted the five remaining implementation items together. Their
+clarification supersedes attempt-style group notifications: only full durable
+node storage triggers a remote delivery wake, for recipients still waiting.
+
+- [x] P2P-first behavior for online peers; immediate node backup for offline peers.
+- [x] Preserve the signed send-time audience; record independent signed full-copy
+  receipts from P2P instead of duplicating node delivery for those recipients.
+- [x] Queue signed group wakes after full node commit, with pending-receipt checks
+  before retry. Match client fallback to the same storage/connection rules.
+- [x] Remove permanent header refresh; retain initial key-recovery retry.
+- [x] Owner-controlled title/group photo and participant photo synchronization.
+- [x] Reuse personal voice recorder, preview, cancellation and send.
+- [x] Reuse one attachments browser in personal/group chats, including links.
+- [x] Local full app/server suite (1651 passed, one platform skip), node suite
+  (97 passed, 22 platform skips), type checks, translations, audit, provenance,
+  production/PWA/package checks and 320/390 px browser fixtures.
+- [ ] Complete final CI, signed publication/deployment and record their evidence.
+- [ ] Physical iPhone/iPad push, installed home-node and remaining acceptance
+  matrix below. Automated Chromium/HTTP tests are not physical acceptance.
+
+Node PR: https://github.com/originalclassicprocess/automesh-nodes/pull/19 (merged;
+its Windows/Linux/macOS checks passed).
+Settings/photos synchronize through authenticated member connections and persist
+locally; this package does not add node-archived group settings or membership.
+No deletion on other users' devices or archive implementation has been added.
+
 ## Current checklist — deployed 0.5.42, 2026-12-02
 
 This is the active checklist. The sections below retain the stage history and

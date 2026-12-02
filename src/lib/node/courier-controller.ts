@@ -70,6 +70,7 @@ type Port = { address: string; identity: IdentityProvider; state(): CourierState
   authorize?(peer: string): Promise<void>; issue?(peer: string, id: string, issue: DeliveryIssue | undefined, error?: unknown): void;
   activity?(peer:string,id:string,stage:CourierStage|undefined):void;
   notification?(peer:string,id:string,providers:unknown):Promise<unknown>;
+  groupNotification?(ref:GroupNodeReference,providers:unknown):Promise<unknown>;
   outcome?(peer:string,id:string,status:'canceling'|'canceled'|'expired'):void;
   usage?(bytes:number,files:number):void;
   delivery(peer: string, id: string, status: 'queued' | 'stored' | 'delivered'): void;
@@ -128,6 +129,7 @@ export class CourierController {
       identity:port.identity,address:port.address,active:()=>this.active,enabled:()=>port.state().enabled,node:()=>port.state().node,
       state:()=>port.state().sharedQueue??emptySharedQueue(),update:sharedQueue=>this.update({...port.state(),sharedQueue}),
       persist:()=>this.persist(),request:(path,body)=>this.request(path,body),pace:ms=>this.pace(ms),wake:()=>this.wake(),error:value=>port.error(value),
+      notification:(ref,providers)=>port.groupNotification?.(ref,providers)??Promise.resolve(undefined),
       groups:{posts:includeStopped=>groups.shared!.posts(includeStopped),eligible:ref=>groups.shared!.eligible(ref),
         record:(ref,statuses,storage)=>groups.shared!.record(ref,statuses,storage),load:ref=>groups.files!.load(ref),activity:(ref,active)=>groups.shared!.activity?.(ref,active),
         progress:(ref,bytes)=>groups.shared!.progress?.(ref,bytes),canceling:(ref,active)=>groups.shared!.canceling?.(ref,active)} });

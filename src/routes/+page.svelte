@@ -9,6 +9,7 @@ import { RecoveryController } from '$lib/application/recovery';
 import { pendingFile, pendingFileOffer, peerNeedsRecovery } from '$lib/application/delivery-work';
 import { version } from '$app/environment';
 import GroupChat from '$lib/groups/GroupChat.svelte';
+import { groupPhoto, memberPhoto } from '$lib/groups/appearance';
 import { groupFileStorageId, type GroupFilePayload } from '$lib/groups/attachments';
 import type { GroupMention } from '$lib/groups/mentions';
 import GroupCreateDialog from '$lib/groups/GroupCreateDialog.svelte';
@@ -1859,7 +1860,12 @@ function groupContactName(room: GroupRooms[number], accountId: string): string {
   return profile ? profile.nickname || `${accountId.slice(0, 12)}…` : contactName(accountId);
 }
 
-function contactPhoto(accountId: string): string { return accountId === address ? selfAvatar : peerAvatars[accountId] ?? ''; }
+function contactPhoto(accountId: string): string {
+  if(accountId===address)return selfAvatar;
+  const claim=groupRooms.filter(room=>groupVisible(room)&&room.members.includes(accountId)).flatMap(room=>room.appearance??[])
+    .filter(a=>a.kind==='avatar'&&a.by===accountId).sort((a,b)=>b.revision-a.revision)[0];
+  return claim?.photo??peerAvatars[accountId]??'';
+}
 
 function publishAvatar(activeChat: ChatService, peer: string): void {
   if (chat === activeChat && sessionChats.byPeer[peer]?.contact === 'accepted') void activeChat.sendAvatar(selfAvatar, peer).catch(() => {});
@@ -1881,6 +1887,7 @@ async function changeOwnAvatar(file: File | null, crop?: AvatarCrop): Promise<vo
     }
     if (!current()) return;
     if (chat) for (const peer of sessionChats.order) if (sessionChats.byPeer[peer]?.connection === 'connected') publishAvatar(chat, peer);
+    await groupController?.refreshAppearance();
   } catch (error) {
     if (current()) avatarError = error instanceof Error ? error.message : 'Не удалось подготовить фото.';
   } finally { if (generation === authGeneration && address === owner) avatarBusy = false; }
@@ -5451,6 +5458,7 @@ async function initializeChat() {
     allowed:peer => sessionChats.byPeer[peer]?.contact !== 'blocked',
     notificationRoute:(peer,route)=>acceptNotificationRoute(peer,route),
     nickname:() => selfNickname,
+    avatar:()=>selfAvatar,
     readsEnabled:() => readReceiptsEnabled,
     rooms:() => groupRooms,
     welcomeFailed:id => {
@@ -5663,6 +5671,7 @@ async function initializeChat() {
         },
       },
       notification: (peer,id,providers) => notificationController?.nodeWake(peer,id,providers) ?? Promise.resolve(undefined),
+      groupNotification:(ref,providers)=>notificationController?.nodeGroupWake(ref,providers)??Promise.resolve(undefined),
       activity:(peer,id,stage)=>{
         if(chat!==nextChat)return;
         const ref = courierState.groupJobs?.[id];
@@ -6110,10 +6119,10 @@ function wakeGroupConnections(groupId?: string): void {
   }
 }
 
-function sendGroupPost(group: string, text: string, replyTo?: string, file?: File, media?: MessageDetails['media'], mentions?: GroupMention[], packRequest?: {id:string;name:string}): Promise<string> {
+function sendGroupPost(group: string, text: string, replyTo?: string, file?: File, media?: MessageDetails['media'], mentions?: GroupMention[], packRequest?: {id:string;name:string}, voice = false): Promise<string> {
   return attachmentTasks.track((async () => {
     const controller = groupController;
-    if (!controller || activeGroup?.id !== group || navigationBusy()) throw new Error('group_inactive');
+    if (!controller || activeGroup?.id !== group || navigationBusy(!voice)) throw new Error('group_inactive');
     let attachment: GroupFilePayload | undefined, source: Uint8Array | undefined;
     try {
       if (file) {
@@ -6124,7 +6133,7 @@ function sendGroupPost(group: string, text: string, replyTo?: string, file?: Fil
           : { bytes:source, mime:file.type, name:file.name };
         attachment = { ...cleaned, mime:cleaned.mime.slice(0, 100), ...(media ? { details:{ media } } : {}) };
       }
-      if (groupController !== controller || activeGroup?.id !== group || navigationBusy()) throw new Error('group_inactive');
+      if (groupController !== controller || activeGroup?.id !== group || navigationBusy(!voice)) throw new Error('group_inactive');
       const id = await controller.send(group, text, replyTo, attachment, mentions, false, packRequest);
       wakeGroupConnections(group);
       void notificationController?.tick(true);
@@ -7549,7 +7558,8 @@ async function changePassword(): Promise<void> {
           {@const room = item.room}
           <button type="button" class="conversation-row local-agent-row group-chat-row" aria-current={activeGroup?.id === room.id ? 'true' : undefined} onclick={() => openGroupChat(room.id)}
             aria-haspopup="dialog" use:selectionGesture={{conversation:true,canBegin:()=>!navigationBusy(),onBegin:()=>openChatListMenu('group',room.id,room.title)}}>
-            <span class="local-agent-avatar" aria-hidden="true"><ChatIcon name="group" /></span>
+            {#if groupPhoto(room)}<Avatar accountId={room.owner} photo={groupPhoto(room)} size={40} />
+            {:else}<span class="local-agent-avatar" aria-hidden="true"><ChatIcon name="group" /></span>{/if}
             <span class="local-agent-row-text">
               <strong>{room.title}</strong>{#if chatNotificationsMuted(notificationState,groupNotificationKey(room.id))}<svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.7" role="img" aria-label={$i18n.text("Уведомления чата отключены")}><path d="M18 8a6 6 0 0 0-12 0c0 7-3 7-3 9h18c0-2-3-2-3-9M10 21h4M3 3l18 18"/></svg>{/if}
               <span class="chat-preview">{item.last?.file ? '📎 ' + item.last.file.name : item.last?.text ?? $i18n.text(room.mls ? 'Пока нет сообщений.' : room.owner === address || room.draft ? 'Ожидаем подключения к группе' : 'Приглашение в закрытую группу')}</span>
@@ -7581,8 +7591,8 @@ async function changePassword(): Promise<void> {
       {#if activeGroup}
         {#key activeGroup.id}
           {@const groupId = activeGroup.id}
-          <GroupChat bind:this={groupChat} room={activeGroup} self={address} name={peer => groupContactName(activeGroup!, peer)} photo={contactPhoto}
-            connected={connectedGroupPeers} blocked={navigationBusy()} welcomeFailed={groupWelcomeErrors.has(groupId)}
+          <GroupChat bind:this={groupChat} room={activeGroup} self={address} name={peer => groupContactName(activeGroup!, peer)} photo={peer => peer===address?selfAvatar:memberPhoto(activeGroup!,peer)??contactPhoto(peer)}
+            connected={connectedGroupPeers} blocked={navigationBusy(false)} welcomeFailed={groupWelcomeErrors.has(groupId)}
             searching={groupSearchPeers} deliveryPhase={hash => currentGroupDeliveryPhase(groupId,hash)}
             fileProgress={hash => groupFileProgress.get(groupFileStorageId(groupId, hash))}
             contacts={newChatContacts}
@@ -7598,6 +7608,9 @@ async function changePassword(): Promise<void> {
             scroll={manageGroupScroll} jump={groupJump}
             accept={() => groupController?.accept(groupId) ?? Promise.reject(new Error('group_inactive'))}
             send={(text, replyTo, file, mentions) => sendGroupPost(groupId, text, replyTo, file, undefined, mentions)}
+            sendVoice={(file,replyTo) => sendGroupPost(groupId,'',replyTo,file,undefined,undefined,undefined,true)}
+            onVoiceBusy={value => {voiceBusy=value;if(!value)wakeGroupConnections(groupId);}}
+            updateSettings={(title,photo)=>groupController?.updateSettings(groupId,title,photo)??Promise.reject(new Error('group_inactive'))}
             saveDraft={value => groupController?.saveDraft(groupId, value) ?? Promise.reject(new Error('group_inactive'))}
             update={request => updateGroupMessage(groupId, request)}
             canMention={peer => sessionChats.byPeer[peer]?.contact !== 'blocked'}

@@ -2,6 +2,7 @@ import { notificationRoute, type NotificationRoute } from '$lib/notifications/st
 import { isValidAccountId } from '$lib/addressing/bech32m.js';
 import { FILE_CHUNK_BYTES } from '$lib/chat/file-transfer';
 import { parseGroupSeal, type GroupNodeSeal } from './node-object';
+import { parseGroupAppearance, type GroupAppearance } from './appearance';
 
 export const MAX_GROUP_MEMBERS = 10;
 // Wire inventory page size, not a limit on durable conversation history.
@@ -29,6 +30,10 @@ export const encodedMls = (value: unknown, limit = 28000): value is string =>
 
 export type GroupProof = { publicKey: string; signature: string };
 export type GroupReceipt = GroupProof & { hash: string; by: string; state: 'received' | 'read' };
+export type GroupSavedReceipt = GroupProof & {hash:string;by:string;state:'saved'};
+export function validGroupSavedReceipt(value:unknown):value is GroupSavedReceipt{
+  return validGroupProof(value)&&digest((value as GroupSavedReceipt).hash)&&account((value as GroupSavedReceipt).by)&&(value as GroupSavedReceipt).state==='saved';
+}
 export type GroupProfile = GroupProof & { by: string; nickname: string; revision: number };
 
 export function validGroupProof(value: unknown): value is GroupProof {
@@ -72,6 +77,7 @@ export type GroupFileFrame = FileRef & (
 );
 
 export type GroupFrame =
+  | {type:'appearance';group:string;value:GroupAppearance}
   | {type:'notification-route';group:string;epoch:number;by:string;route:NotificationRoute;proof:GroupProof}
   | MembershipFrame
   | GroupFileFrame
@@ -82,8 +88,9 @@ export type GroupFrame =
   | { type: 'ack'; group: string; hash: string }
   | { type: 'file-ack'; group: string; hashes: string[] }
   | { type: 'receipts'; group: string; receipts: GroupReceipt[] }
+  | {type:'saved-receipts';group:string;receipts:GroupSavedReceipt[]}
   | { type: 'sync'; group: string; known: string[]; seen?: number[]; hasWelcome?: boolean; epoch?: number; requestEpoch?: boolean; profiles?: GroupProfile[]; actionKnown?: string;
-      paged?: true; inventory?: { id:string; part:number; last:boolean } };
+      appearanceKnown?:Record<string,string>; paged?: true; inventory?: { id:string; part:number; last:boolean } };
 
 // The adapter supplies authenticated Mesh IDs. It owns discovery, framing,
 // reconnection and any fragmentation required by its transport.
@@ -97,6 +104,7 @@ export function parseGroupFrame(value: unknown): GroupFrame | null {
   const frame = value as Record<string, unknown>;
   if (!uuid(frame.group)) return null;
   const group = frame.group;
+  if(frame.type==='appearance'){const value=parseGroupAppearance(frame.value);return value?{type:'appearance',group,value}:null;}
   if (typeof frame.type === 'string' && frame.type.startsWith('group-')) return parseMembershipFrame(frame, group);
   switch (frame.type) {
     case 'notification-route': {
@@ -127,6 +135,9 @@ export function parseGroupFrame(value: unknown): GroupFrame | null {
       return encodedMls(frame.packet) && validGroupProof(frame.proof)
         ? { type:'welcome-proof', group, packet:frame.packet,
           proof:{ publicKey:frame.proof.publicKey, signature:frame.proof.signature } } : null;
+    case 'saved-receipts':
+      return Array.isArray(frame.receipts)&&frame.receipts.length>0&&frame.receipts.length<=GROUP_RECEIPT_BATCH&&frame.receipts.every(validGroupSavedReceipt)
+        ?{type:'saved-receipts',group,receipts:frame.receipts}:null;
     case 'receipts':
       return Array.isArray(frame.receipts) && frame.receipts.length > 0 && frame.receipts.length <= GROUP_RECEIPT_BATCH &&
         frame.receipts.every(validGroupReceipt) ? { type:'receipts', group,
@@ -148,6 +159,8 @@ export function parseGroupFrame(value: unknown): GroupFrame | null {
           !Number.isInteger(inventory.part) || inventory.part < 0 || inventory.part > 65535 ||
           typeof inventory.last !== 'boolean' || actionKnown === undefined)) return null;
       return { type:'sync', group, known:frame.known, seen, hasWelcome:frame.hasWelcome, epoch:groupEpoch(frame.epoch) ? frame.epoch : undefined,
+        ...(frame.appearanceKnown&&typeof frame.appearanceKnown==='object'&&!Array.isArray(frame.appearanceKnown)&&Object.keys(frame.appearanceKnown).length<=11&&
+          Object.entries(frame.appearanceKnown).every(([key,v])=>(key==='settings'||account(key))&&typeof v==='string'&&v.length===88)?{appearanceKnown:frame.appearanceKnown as Record<string,string>}:{}),
         requestEpoch:frame.requestEpoch === true, ...(profiles?.length ? { profiles } : {}), ...(actionKnown !== undefined ? { actionKnown } : {}),
         ...(frame.paged === true ? { paged:true as const } : {}), ...(inventory ? { inventory:{ id:inventory.id, part:inventory.part, last:inventory.last } } : {}) };
     }

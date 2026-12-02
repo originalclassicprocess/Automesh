@@ -1,9 +1,8 @@
 <script lang="ts">
   import { tr as i18n } from '$lib/i18n/language';
   import type { ChatEntry } from './session-chats';
-  import { contactMedia, type ContactMediaCategory } from './contact-media';
-  import { inlineMediaFor } from './media-preview';
-  import { formatBytes } from '$lib/application/storage-summary';
+  import { contactMedia } from './contact-media';
+  import ChatAttachments from './ChatAttachments.svelte';
   import HelpInfo from '$lib/application/HelpInfo.svelte';
   import Avatar from './Avatar.svelte';
   import ProfileLinks from './ProfileLinks.svelte';
@@ -24,12 +23,6 @@
       canOpen: (message: ChatEntry) => boolean; self?: boolean; editOwn?: () => void;
       share: () => void; sharing?: boolean; links?: ProfileLink[]; saveLinks?: (links: ProfileLink[]) => Promise<boolean>; photo?: string; photoBusy?: boolean; photoError?: string; changePhoto?: (file: File | null, crop?: AvatarCrop) => void; contactUrl?: string;openLibrary?:()=>void;accountActions?:Snippet;radioActions?:Snippet } = $props();
   let editing = $state(false); let draft = $state(''); let mediaOpen = $state(false);
-  let category = $state<ContactMediaCategory>('all'); let limit = $state(24);
-  const categories: { id: ContactMediaCategory; label: string }[] = [
-    { id: 'all', label: 'Все' }, { id: 'image', label: 'Фото' }, { id: 'video', label: 'Видео' },
-    { id: 'audio', label: 'Аудио' }, { id: 'sticker', label: 'Стикеры' }, { id: 'other', label: 'Файлы' },
-  ];
-  let files = $derived(contactMedia(messages, category));
   let total = $derived(contactMedia(messages).length);
 </script>
 <section class="contact-card" aria-label={self ? $i18n.text("Карточка моего аккаунта") : $i18n.text("Карточка собеседника")}>
@@ -68,32 +61,9 @@
   <ProfileLinks {links} onSave={self ? saveLinks : undefined} />
   {#if self&&radioActions}{@render radioActions()}{/if}
   {#if mediaOpen}
-    <section aria-label={$i18n.text("Вложения с собеседником")}>
-      <nav aria-label={$i18n.text("Категории вложений")}>{#each categories as item}
-        <button aria-pressed={category === item.id} onclick={() => { category = item.id; limit = 24; }}>{$i18n.text(item.label)}</button>
-      {/each}</nav>
-      <div class="media-grid">
-        {#each files.slice(0, limit) as message (message.id)}
-          {@const file = message.file!}
-          {@const kind = inlineMediaFor(file)?.kind ?? 'other'}
-          {@const key = `${accountId}:${message.id}`}
-          <button class="media-item" onclick={() => openMessage(message.id)} title={$i18n.text("Перейти к сообщению")}>
-            <span class="thumbnail" use:preview={{ peer: accountId, id: message.id }}>
-              {#if canOpen(message) && urls[key] && !errors[key] && kind === 'image'}
-                <img src={urls[key]} alt={file.name} loading="lazy" />
-              {:else if canOpen(message) && urls[key] && !errors[key] && kind === 'video'}
-                <!-- svelte-ignore a11y_media_has_caption -->
-                <video src={urls[key]} muted playsinline preload="metadata" aria-label={file.name}></video><span class="play">▶</span>
-              {:else}<span class="file-icon">{kind === 'image' ? '▧' : kind === 'video' ? '▶' : kind === 'audio' ? '♫' : '📄'}</span>{/if}
-            </span>
-            <span class="file-name">{file.name}</span>
-            <small>{$i18n.system(formatBytes(file.size))}{!canOpen(message) ? $i18n.text("· Не загружено") : errors[key] ? $i18n.text("· Нет превью") : ''}</small>
-          </button>
-        {:else}<p>{$i18n.text("В этой категории пока нет вложений.")}</p>{/each}
-      </div>
-      {#if files.length > limit}<button onclick={() => limit += 24}>{$i18n.text("Показать ещё")}</button>{/if}
-      <small>{$i18n.text("Только история этого устройства. Нажмите вложение, чтобы открыть его сообщение.")}</small>
-    </section>
+    <ChatAttachments {messages} {openMessage} {canOpen}
+      preview={(node,id)=>preview(node,{peer:accountId,id})}
+      url={id=>urls[`${accountId}:${id}`]??''} error={id=>errors[`${accountId}:${id}`]??false} />
   {/if}
   {#if self&&accountActions}<footer class="account-actions">{@render accountActions()}</footer>{/if}
   {#if !self}<footer><button onclick={toggleBlock} disabled={!hasChat}>{blocked ? $i18n.text("Разблокировать") : $i18n.text("Заблокировать")}</button>{#if blocked}<small>{$i18n.text("Этот адрес заблокирован.")}</small>{/if}</footer>{/if}
@@ -102,7 +72,7 @@
   .contact-card { width:100%;box-sizing:border-box;max-width:960px; padding:12px; border:1px solid var(--line); border-radius:12px; margin:10px auto;font-size:14px; }
   header { display:flex; gap:12px; align-items:center; } .identity { flex:1; min-width:0; }
   h3 { margin:0 0 4px; overflow-wrap:anywhere; } .identity small { display:block; margin-bottom:6px; }
-  form, .links, nav { display:flex; gap:6px; flex-wrap:wrap; margin:12px 0; } form input { min-width:0; flex:1; }
+  form, .links { display:flex; gap:6px; flex-wrap:wrap; margin:12px 0; } form input { min-width:0; flex:1; }
   .card-content{display:grid;grid-template-columns:minmax(0,1fr);gap:16px;margin-top:16px;min-width:0}
   .profile-actions{display:flex;flex-direction:column;gap:16px;min-width:0}.action-group,.share-group{min-width:0;padding:14px;background:var(--surface-alt);border:1px solid var(--line);border-radius:12px}
   h4{margin:0 0 12px;font-size:14px}.share-title{display:flex;align-items:center;gap:6px;margin-bottom:8px}.share-title h4{margin:0}
@@ -112,9 +82,5 @@
   .profile-actions :global(.avatar-editor button),.account-actions :global(button){min-height:40px;font-size:14px;padding:8px 12px}
   @container(min-width:700px){.card-content.own{grid-template-columns:minmax(240px,1fr) minmax(260px,340px);gap:20px}.contact-card{padding:20px}.own .share-group{order:0}}
   footer { display:flex; gap:10px; align-items:center; margin-top:16px; border-top:1px solid var(--line); padding-top:10px; }
-  .media-grid { display:grid; grid-template-columns:repeat(auto-fill,minmax(120px,1fr)); gap:8px; margin-bottom:10px; }
-  .media-item { min-width:0; text-align:left; padding:6px; } .thumbnail { position:relative; display:grid; place-items:center; height:100px; background:var(--surface-alt); border-radius:5px; overflow:hidden; }
-  .thumbnail img, video { width:100%; height:100%; object-fit:cover; } .file-icon { font-size:30px; } .play { position:absolute; color:white; text-shadow:0 1px 4px black; }
-  .file-name { display:block; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; margin:5px 0; } small { font-size:12px; color:var(--muted); }
-  button { min-height:40px;font-size:14px;padding:8px 12px; } nav button[aria-pressed="true"] { font-weight:bold; }
+  button { min-height:40px;font-size:14px;padding:8px 12px; }
 </style>
