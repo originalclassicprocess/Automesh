@@ -17,7 +17,7 @@ async function fixture(overrides:Partial<NotificationPort>={}) {
   const subscription={endpoint:'https://fcm.googleapis.com/fcm/send/example',toJSON:()=>({endpoint:'https://fcm.googleapis.com/fcm/send/example',keys:{p256dh:'b'.repeat(87),auth:'a'.repeat(22)}})} as unknown as PushSubscription;
   const request=vi.fn(async(url:any,options:any)=>{
     if(String(url).endsWith('/config'))return new Response(JSON.stringify({protocol:'automesh-notifications-v1',publicKey:'a'.repeat(87)}));
-    const input=JSON.parse(options.body);calls.push({url:String(url),input});return new Response(JSON.stringify(String(url).endsWith('/policy')?{updated:true}:String(url).endsWith('/ready')?{tickets:[],waiting:[]}:String(url).endsWith('/waiting')?{waiting:input.body.pending}:{accepted:true}));
+    const input=JSON.parse(options.body);calls.push({url:String(url),input});return new Response(JSON.stringify((String(url).endsWith('/policy')||String(url).endsWith('/group-policy'))?{updated:true}:String(url).endsWith('/ready')?{tickets:[],waiting:[]}:String(url).endsWith('/waiting')?{waiting:input.body.pending}:{accepted:true}));
   }) as unknown as typeof fetch;
   const port:NotificationPort={...a,device:'d'.repeat(43),defaultProvider:'https://automesh.online/api/notifications',current:()=>true,internet:()=>true,hasNode:()=>false,state:()=>state,chats:()=>chats,locale:()=> 'ru',save:async value=>{state=value;return true;},sendRoute:async(peer,route)=>{announced.push({peer,route});},connected:()=>false,subscription:async()=>subscription,request,status:value=>{statuses.push(value);},...overrides};
   const controller=new NotificationController(port);clean.push(()=>controller.close());
@@ -150,4 +150,17 @@ describe('notification side channel',()=>{
     expect(wake.requests[0].input.body.to).toBe(f.b.account);expect(wake.requests[0].input.body.returnRoute).toBeNull();expect(JSON.stringify(wake)).not.toContain('private content');
     f.chats=setContactState(f.chats,f.b.account,'blocked');expect(await f.controller.nodeWake(f.b.account,id,[f.port.defaultProvider])).toBeUndefined();
   });
+});
+
+it('notifies a group member without granting personal contact permission and sends only opaque technical data',async()=>{
+  const f=await fixture(),other=await person(9),group=crypto.randomUUID(),id=crypto.randomUUID();
+  const room:any={id:group,title:'PRIVATE GROUP TITLE',mls:'state',owner:f.a.account,members:[f.a.account,other.account],keys:{},entries:[{id,from:f.a.account,text:'PRIVATE GROUP TEXT',sentAt:Date.now(),hash:'a'.repeat(64),packet:'sealed',mentions:[[0,1,other.account]],audience:[f.a.account,other.account]}]};
+  f.port.groups=()=>[room];f.state={...f.state,enabled:true};await f.controller.tick(true);
+  expect(f.calls.find(c=>c.url.endsWith('/group-policy')).input.body.groups[0].members).toEqual([other.account]);
+  expect(f.calls.find(c=>c.url.endsWith('/register')).input.body.allowed).not.toContain(other.account);
+  const sent=f.calls.filter(c=>c.url.endsWith('/group-notify'));expect(sent).toHaveLength(1);expect(sent[0].input.body).toMatchObject({to:other.account,group,mention:true,kind:'attempt'});
+  expect(JSON.stringify(sent)).not.toContain('PRIVATE GROUP');await f.controller.tick(true);expect(f.calls.filter(c=>c.url.endsWith('/group-notify'))).toHaveLength(1);
+  const before=JSON.stringify(room);await f.controller.mute('group:'+group,-1);await f.controller.groupMode(group,true);
+  expect(f.state.groupModes?.[group]).toBe('mentions');expect(chatNotificationsMuted(f.state,'group:'+group)).toBe(true);expect(JSON.stringify(room)).toBe(before);
+  room.departed=f.a.account;f.port.hasNode=()=>true;await f.controller.tick(true);expect(f.calls.filter(c=>c.url.endsWith('/group-policy')).at(-1).input.body.groups).toEqual([]);
 });

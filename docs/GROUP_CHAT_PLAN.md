@@ -48,7 +48,9 @@ complete because only one of its additions is implemented.
    Review rename/avatar, participant cards, invitation,
    exclusion, leave/owner transfer while offline, nickname/avatar propagation.
    Some mechanics already exist; do not mark the entire stage verified yet.
-6. Notifications/unread: ordinary/mention alerts, mute/mentions-only, counters,
+6. Notifications/unread: group alerts, mentions-only, per-group mute and signed
+   route exchange prepared in 0.5.41 with provider authorization/replay coverage.
+   Physical iOS push acceptance remains pending. Review counters,
    first-unread navigation and idempotent notifications.
 7. Media parity: prepared without release — shared sticker ownership checks,
    installed-pack viewing/sending and in-group pack requests/responses.

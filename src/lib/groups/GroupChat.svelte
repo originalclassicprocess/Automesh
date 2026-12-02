@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { onDestroy, onMount, tick, untrack } from 'svelte';
+  import { onDestroy, onMount, tick, untrack, type Snippet } from 'svelte';
   import { tr as i18n, locale } from '$lib/i18n/language';
   import CompactDialog from '$lib/application/CompactDialog.svelte';
   import Avatar from '$lib/chat/Avatar.svelte';
@@ -43,9 +43,9 @@
   import { editGroupMentions, groupMentionParts, mentionQuery, moveGroupMentions, type GroupMention, type MentionEdit } from './mentions';
 
   let { room, self, name, photo, connected, searching, deliveryPhase, fileProgress = () => undefined, blocked, welcomeFailed, contacts, invite, exclude, leave, trackReads, markRead, scroll, jump, accept, send,
-    library, loadSticker, manageStickers, sendSticker, autoplay, loadAttachment, obtainAttachment, saveAttachment, previewPack, openPack, saveMedia,
+    notificationControls, library, loadSticker, manageStickers, sendSticker, autoplay, loadAttachment, obtainAttachment, saveAttachment, previewPack, openPack, saveMedia,
     canRequestPack, requestPack, answerPack, canMention, openProfile, forward, forwardDone, hide, stop, retry, update, saveDraft, sync, direct, back }: {
-    room: GroupRoom; self: string; name(peer: string): string; photo(peer: string): string;
+    notificationControls?:Snippet; room: GroupRoom; self: string; name(peer: string): string; photo(peer: string): string;
     connected: ReadonlySet<string>; blocked: boolean; welcomeFailed: boolean;
     searching: ReadonlySet<string>; deliveryPhase(hash: string): GroupDeliveryPhase | undefined;
     fileProgress?(hash: string): FileProgress | undefined;
@@ -606,6 +606,7 @@
   {:else}
     <div class="peer-heading">{@render groupHeading()}</div>
   {/if}
+  {#if notificationControls}{@render notificationControls()}{/if}
   {#if !links}
     <button type="button" class="select-messages-button" onclick={direct} disabled={blocked}
       title={$i18n.text('Прямое подключение')} aria-label={$i18n.text('Прямое подключение')}><ChatIcon name="qr" /></button>
@@ -1062,6 +1063,8 @@
 {#if editDraft}<EditMessageDialog text={editDraft.text} onSave={saveEdit} onClose={() => { editDraft = undefined; queueRead(); }} />{/if}
 
 <style>
+  .group-heading { flex-wrap:wrap; }
+  @media(max-width:480px){.group-heading .peer-heading{flex-basis:calc(100% - 110px);min-width:90px;}}
   .group-system-event { color:var(--muted); font-size:12px; text-align:center; margin:10px auto; padding:2px 8px; max-width:100%; overflow-wrap:anywhere; }
   .group-system-event button { display:inline; color:inherit; font:inherit; text-decoration:underline; text-underline-offset:2px; min-height:0; max-width:100%; padding:0 2px; border:0; border-radius:0; background:none; vertical-align:baseline; overflow-wrap:anywhere; }
   .group-system-event span { padding:0 2px; }

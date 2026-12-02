@@ -409,3 +409,10 @@ export async function decryptGroupPost(room: GroupRoom, packet: string, hash: st
     result.consumed.forEach(zeroOutUint8Array);
   }
 }
+
+export async function signGroupNotification(group:string,epoch:number,by:string,route:import('$lib/notifications/state').NotificationRoute,identity:IdentityProvider){
+  return {type:'notification-route' as const,group,epoch,by,route,proof:await signProof(identity,encode(['Automesh group notification route v1',group,epoch,by,route]))};
+}
+export function verifyGroupNotification(frame:Extract<import('./protocol').GroupFrame,{type:'notification-route'}>){
+  return verify(frame.by,frame.proof.publicKey,frame.proof.signature,encode(['Automesh group notification route v1',frame.group,frame.epoch,frame.by,frame.route]));
+}

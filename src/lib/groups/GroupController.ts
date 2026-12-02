@@ -3,7 +3,7 @@ import { bytesToHex } from '$lib/message/encoding';
 import { COURIER_TTL } from '$lib/node/courier-protocol.js';
 import type { IdentityProvider } from '$lib/identity/identity';
 import { acceptGroupWelcome, createGroupKey, decryptGroupPost, encryptGroupPost, establishGroup, groupPacketHash,
-  signGroupProfile, signGroupReceipt, signGroupWelcome, validateJoinKey, verifyGroupProfile, verifyGroupReceipt, verifyGroupWelcome } from './mls';
+  signGroupNotification, verifyGroupNotification, signGroupProfile, signGroupReceipt, signGroupWelcome, validateJoinKey, verifyGroupProfile, verifyGroupReceipt, verifyGroupWelcome } from './mls';
 import { GroupMembership } from './GroupMembership';
 import { GroupAttachments, type GroupFilePayload, type GroupFileStore, type StagedGroupFile } from './attachments';
 import { createGroupFileKey, createGroupSeal, groupNodeManifest, validGroupSealFor, type GroupSharedPost, type GroupNodeSeal } from './node-object';
@@ -34,6 +34,7 @@ type GroupPort = {
   active(): boolean;
   contact(peer: string): boolean;
   allowed(peer: string): boolean;
+  notificationRoute?(peer:string,route:import('$lib/notifications/state').NotificationRoute):Promise<void>;
   nickname?(): string;
   readsEnabled?(): boolean;
   nodeEnabled?(): boolean;
@@ -203,6 +204,12 @@ export class GroupController {
         }
       }
     });
+  }
+
+  async sendNotificationRoute(group:string,peer:string,route:import('$lib/notifications/state').NotificationRoute){
+    const room=this.room(group);
+    if(!this.port.active()||!room?.mls||room.departed||room.leaving||!room.members.includes(peer)||peer===this.port.self||!this.port.allowed(peer))return;
+    await this.deliver(peer,await signGroupNotification(group,epochOf(room),this.port.self,route,this.port.identity));
   }
 
   async send(id: string, text: string, replyTo?: string, attachment?: GroupFilePayload, mentions?: GroupMention[], forwarded = false, packRequest?: {id:string;name:string}) {
@@ -788,6 +795,10 @@ export class GroupController {
     }
     return this.run<void | true>(async () => {
       const room = this.room(frame.group);
+      if(frame.type==='notification-route'){
+        if(room?.mls&&!room.departed&&!room.leaving&&room.members.includes(peer)&&frame.by===peer&&frame.epoch===epochOf(room)&&await verifyGroupNotification(frame))await this.port.notificationRoute?.(peer,frame.route);
+        return;
+      }
       if (isMembershipFrame(frame)) {
         await this.membership.receive(room, peer, frame);
         return;

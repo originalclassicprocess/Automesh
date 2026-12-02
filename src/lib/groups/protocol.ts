@@ -1,3 +1,4 @@
+import { notificationRoute, type NotificationRoute } from '$lib/notifications/state';
 import { isValidAccountId } from '$lib/addressing/bech32m.js';
 import { FILE_CHUNK_BYTES } from '$lib/chat/file-transfer';
 import { parseGroupSeal, type GroupNodeSeal } from './node-object';
@@ -71,6 +72,7 @@ export type GroupFileFrame = FileRef & (
 );
 
 export type GroupFrame =
+  | {type:'notification-route';group:string;epoch:number;by:string;route:NotificationRoute;proof:GroupProof}
   | MembershipFrame
   | GroupFileFrame
   | { type: 'invite'; group: string; title: string; members: string[] }
@@ -97,6 +99,10 @@ export function parseGroupFrame(value: unknown): GroupFrame | null {
   const group = frame.group;
   if (typeof frame.type === 'string' && frame.type.startsWith('group-')) return parseMembershipFrame(frame, group);
   switch (frame.type) {
+    case 'notification-route': {
+      const route=notificationRoute(frame.route);
+      return groupEpoch(frame.epoch)&&account(frame.by)&&route&&validGroupProof(frame.proof)?{type:'notification-route',group,epoch:frame.epoch,by:frame.by,route,proof:frame.proof}:null;
+    }
     case 'file-request':
     case 'file-unavailable':
     case 'file-part': {

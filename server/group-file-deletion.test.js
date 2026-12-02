@@ -1,3 +1,5 @@
+import {freshGroupAlerts} from '../src/lib/notifications/groups';
+import {emptyNotifications} from '../src/lib/notifications/state';
 import {expect,it,vi} from 'vitest';
 import {readFileSync} from 'node:fs';
 import vm from 'node:vm';
@@ -20,7 +22,7 @@ function fixture(){
   const first=incoming('g','h1','f1'),second=incoming('g','h2','f2'),other=incoming('other','h1','f3');
   const ids=['group-file:g:h1','group-file:g:h2','group-file:other:h1','peer:f1:courier:0','peer:f1:courier:1','peer:f2:courier:0','peer:f3:courier:0'];
   const disk=new Map(ids.map(id=>[id,new Uint8Array([7])])),memory=new Map(ids.map(id=>[id,new Uint8Array([8])]));let tail=Promise.resolve();
-  const c={chatStoreKey:new Uint8Array(32),storageEpoch:()=>1,requireStorageEpoch:()=>{},groupActive:()=>true,groupAccount:'self',address:'self',generation:1,authGeneration:1,
+  const c={sessionChats:{byPeer:{}},freshGroupAlerts,notificationState:emptyNotifications(),viewedNotificationChat:()=>'',browser:false,notificationController:null,chatStoreKey:new Uint8Array(32),storageEpoch:()=>1,requireStorageEpoch:()=>{},groupActive:()=>true,groupAccount:'self',address:'self',generation:1,authGeneration:1,
     groupRooms:[{id:'g',entries:[{id:'one',hash:'h1',file:{}},{id:'two',hash:'h2',file:{}}]}],groupFileStorageId,pruneGroupDeliveries,fileTransferKey:(peer,id)=>`${peer}:${id}`,
     courierState:{incomingFiles:[first,second,other]},sessionFiles:memory,groupFileProgress:new Map([['group-file:g:h1',{bytes:1}],['group-file:g:h2',{bytes:2}]]),
     selectedGroupId:'g',groupVisible:()=>true,showChatList:vi.fn(),

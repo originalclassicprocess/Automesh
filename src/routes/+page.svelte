@@ -100,7 +100,8 @@ import { onMount, tick, untrack, type Snippet } from 'svelte';
 import NotificationToast from '$lib/application/NotificationToast.svelte';
 import NotificationSettings from '$lib/notifications/NotificationSettings.svelte';
 import { NotificationController, browserSubscription, notificationDevice, showIncomingNotification } from '$lib/notifications/client';
-import { emptyNotifications, normalizeNotifications, rememberNotificationRoute, chatNotificationsMuted, muteChatNotifications } from '$lib/notifications/state';
+import { freshGroupAlerts } from '$lib/notifications/groups';
+import { groupNotificationKey, emptyNotifications, normalizeNotifications, rememberNotificationRoute, chatNotificationsMuted, muteChatNotifications } from '$lib/notifications/state';
 import ChatNotificationMenu from '$lib/notifications/ChatNotificationMenu.svelte';
 import { accountNotice, type AppNotice } from '$lib/application/notices';
 import { browser, dev } from '$app/environment';
@@ -759,8 +760,14 @@ async function remindSender(peer:string):Promise<void>{
   catch{if(generation===authGeneration&&sessionChats.activePeer===peer)reminderNote='Не удалось запросить напоминание. Проверьте подключение и провайдер уведомлений.';}
   finally{if(generation===authGeneration&&sessionChats.activePeer===peer)reminderBusy=false;}
 }
+function notificationRooms(){return groupRooms.map(room=>({...room,members:room.members.filter(peer=>sessionChats.byPeer[peer]?.contact!=='blocked'),entries:room.entries.filter(entry=>sessionChats.byPeer[entry.from]?.contact!=='blocked')}));}
 function viewedNotificationChat():string {
-  return browser && screen==='account' && accountView==='chats' && !document.hidden && document.hasFocus() && !allProfileChats && (!narrowScreen || mobilePane==='chat') ? sessionChats.activePeer : '';
+  return browser && screen==='account' && accountView==='chats' && !document.hidden && document.hasFocus() && !allProfileChats && (!narrowScreen || mobilePane==='chat') ? activeGroup ? groupNotificationKey(activeGroup.id) : sessionChats.activePeer : '';
+}
+async function changeGroupNotificationMode(group:string,mentions:boolean):Promise<boolean>{
+  if(notificationController)return notificationController.groupMode(group,mentions);
+  const previous=notificationState,modes={...previous.groupModes};if(mentions)modes[group]='mentions';else delete modes[group];notificationState={...previous,groupModes:modes};
+  if(!await persistLocalChats()){notificationState=previous;throw Error('notification_storage');}return !notificationState.enabled;
 }
 async function changeChatNotificationMute(peer:string,duration:number):Promise<boolean>{
   if(notificationController)return notificationController.mute(peer,duration);
@@ -768,7 +775,7 @@ async function changeChatNotificationMute(peer:string,duration:number):Promise<b
   if(!await persistLocalChats()){notificationState=before;throw Error('notification_storage');}
   return !notificationState.enabled;
 }
-const notificationViewRoute=$derived([screen,accountView,sessionChats.activePeer,mobilePane,allProfileChats,narrowScreen].join('|'));
+const notificationViewRoute=$derived([screen,accountView,sessionChats.activePeer,selectedGroupId,mobilePane,allProfileChats,narrowScreen].join('|'));
 $effect(()=>{const controller=notificationController;void notificationViewRoute;if(controller)untrack(()=>{void controller.tick(true);});});
 let directConnections = $derived(Object.fromEntries(sessionChats.order.filter(peer => peer !== address).map((peer) => [peer, sessionChats.byPeer[peer].connection])));
 let chatOpenToken = $state(0);
@@ -977,6 +984,7 @@ async function forwardGroupMessage(source: string, id: string, target: string) {
       const file = entry.file && bytes ? { name:entry.file.name, mime:entry.file.mime, details:entry.file.details, bytes } : undefined;
       await controller.send(group, entry.text, undefined, file, undefined, true);
       wakeGroupConnections(group);
+      void notificationController?.tick(true);
       courierDelivery?.wake();
       return;
     }
@@ -5441,6 +5449,7 @@ async function initializeChat() {
     self:groupAccount, identity:groupIdentity, active:groupActive,
     contact:peer => sessionChats.byPeer[peer]?.contact === 'accepted',
     allowed:peer => sessionChats.byPeer[peer]?.contact !== 'blocked',
+    notificationRoute:(peer,route)=>acceptNotificationRoute(peer,route),
     nickname:() => selfNickname,
     readsEnabled:() => readReceiptsEnabled,
     rooms:() => groupRooms,
@@ -5500,7 +5509,11 @@ async function initializeChat() {
         else if (forgetGroup || removeFiles) await saveChatDataWithFileDeletion(key, groupAccount, snapshot, removedFiles);
         else await saveLocalChatData(key, groupAccount, snapshot);
         if (generation === authGeneration && address === groupAccount) {
+          const alerts=freshGroupAlerts(groupRooms,rooms.map(room=>({...room,entries:room.entries.filter(entry=>sessionChats.byPeer[entry.from]?.contact!=='blocked')})),groupAccount,notificationState,viewedNotificationChat());
+          const rosterChanged=rooms.some(room=>{const before=groupRooms.find(value=>value.id===room.id);return before?.epoch!==room.epoch||before?.departed!==room.departed||!!before?.leaving!==!!room.leaving;});
           groupRooms = rooms;
+          for(const alert of alerts)if(browser)void showIncomingNotification(notificationState.provider||defaultNotificationProvider,$uiLocale.startsWith('ru')?'ru':'en',{mention:alert.mention}).catch(()=>{});
+          void notificationController?.tick(rosterChanged);
           if(removeFiles||forgetGroup)courierState=pruneGroupDeliveries(courierState,removeFiles??{group:forgetGroup!});
           if(removeFiles){
             for(const id of removedFiles){sessionFiles.get(id)?.fill(0);sessionFiles.delete(id);}
@@ -5997,13 +6010,13 @@ async function initializeChat() {
   }
   chat = nextChat;
   void migrateStickerCopies(generation);
-  const acceptNotificationRoute = async (peer: string, value: unknown) => {
+  async function acceptNotificationRoute(peer: string, value: unknown) {
     if (chat !== nextChat || sessionChats.byPeer[peer]?.contact !== 'accepted') return;
     const previous = notificationState, next = rememberNotificationRoute(previous, peer, value);
     if (next === previous) return;
     notificationState = next;
     if (!await persistLocalChats() && chat === nextChat) notificationState = previous;
-  };
+  }
   nextChat.onNotificationRoute(acceptNotificationRoute);
   notificationController?.close(); notificationController = null;
   if (browser && trustedSession && profileNetwork && identity) try {
@@ -6012,7 +6025,8 @@ async function initializeChat() {
       current: () => chat === nextChat && generation === authGeneration && screen === 'account' && trustedSession && !endingSession && !memoryBusy && !profileSwitchBusy,
       internet: () => networkSettings.internetEnabled !== false,
       hasNode: () => !!(courierState.enabled && courierState.node || offlineDeliveryState.enabled && offlineDeliveryState.node),
-      state: () => notificationState, chats: () => sessionChats,
+      state: () => notificationState, chats: () => sessionChats, groups:notificationRooms,
+      sendGroupRoute:(group,peer,route)=>groups.sendNotificationRoute(group,peer,route),
       locale: () => $uiLocale.startsWith('ru') ? 'ru' : 'en',
       save: async state => {
         if (chat !== nextChat) return false;
@@ -6113,6 +6127,7 @@ function sendGroupPost(group: string, text: string, replyTo?: string, file?: Fil
       if (groupController !== controller || activeGroup?.id !== group || navigationBusy()) throw new Error('group_inactive');
       const id = await controller.send(group, text, replyTo, attachment, mentions, false, packRequest);
       wakeGroupConnections(group);
+      void notificationController?.tick(true);
       courierDelivery?.wake();
       return id;
     } finally {
@@ -7536,7 +7551,7 @@ async function changePassword(): Promise<void> {
             aria-haspopup="dialog" use:selectionGesture={{conversation:true,canBegin:()=>!navigationBusy(),onBegin:()=>openChatListMenu('group',room.id,room.title)}}>
             <span class="local-agent-avatar" aria-hidden="true"><ChatIcon name="group" /></span>
             <span class="local-agent-row-text">
-              <strong>{room.title}</strong>
+              <strong>{room.title}</strong>{#if chatNotificationsMuted(notificationState,groupNotificationKey(room.id))}<svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.7" role="img" aria-label={$i18n.text("Уведомления чата отключены")}><path d="M18 8a6 6 0 0 0-12 0c0 7-3 7-3 9h18c0-2-3-2-3-9M10 21h4M3 3l18 18"/></svg>{/if}
               <span class="chat-preview">{item.last?.file ? '📎 ' + item.last.file.name : item.last?.text ?? $i18n.text(room.mls ? 'Пока нет сообщений.' : room.owner === address || room.draft ? 'Ожидаем подключения к группе' : 'Приглашение в закрытую группу')}</span>
             </span>
             {#if pinned}<span aria-label={$i18n.text('Чат закреплён')} role="img">⌖</span>{/if}
@@ -7601,7 +7616,17 @@ async function changePassword(): Promise<void> {
             forwardDone={groupForwardDone}
             hide={ids => groupController?.hideMessages(groupId, ids) ?? Promise.reject(new Error('group_inactive'))}
             stop={ids=>stopGroupMessages(groupId,ids)} retry={ids=>retryGroupMessages(groupId,ids)}
-            sync={() => wakeGroupConnections(groupId)} direct={() => openConnectionSection('direct')} back={showChatList} />
+            sync={() => wakeGroupConnections(groupId)} direct={() => openConnectionSection('direct')} back={showChatList}>
+            {#snippet notificationControls()}
+              <ChatNotificationMenu muted={chatNotificationsMuted(notificationState,groupNotificationKey(groupId))}
+                until={notificationState.muted?.[groupNotificationKey(groupId)]??0} now={keyBudgetNow}
+                durationHours={notificationState.muteDurations?.[groupNotificationKey(groupId)]}
+                enabled={notificationState.enabled} disabled={navigationBusy()}
+                mentionsOnly={notificationState.groupModes?.[groupId]==='mentions'}
+                onModeChange={value=>changeGroupNotificationMode(groupId,value)}
+                onChange={duration=>changeChatNotificationMute(groupNotificationKey(groupId),duration)} />
+            {/snippet}
+          </GroupChat>
         {/key}
       {:else if localAgentOpen}
         <LocalAgentChat messages={localAgentHistory} bind:draft={localAgentDraft} ready={localAgentReady}

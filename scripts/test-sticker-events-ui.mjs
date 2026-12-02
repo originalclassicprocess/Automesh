@@ -79,6 +79,12 @@ try{
     for(const mode of ['group','personal']){console.log('Checking',width,mode);
       const list=page.getByRole('navigation',{name:'Все чаты'});if(mode==='group')await list.getByRole('button',{name:/^Стикеры и события/}).click();else await list.getByTitle(expected.peer,{exact:true}).click();
       if(mode==='group'){
+        const bell=page.locator('.chat-notifications summary');await bell.click();
+        await page.getByRole('button',{name:'Только упоминания',exact:true}).click();await bell.click();
+        assert.equal(await page.getByRole('button',{name:'Только упоминания',exact:true}).getAttribute('aria-pressed'),'true');
+        await page.getByRole('button',{name:'На 1 час',exact:true}).click();await bell.click();
+        await page.getByRole('button',{name:'Включить уведомления чата',exact:true}).click();await bell.click();
+        await page.getByRole('button',{name:'Все сообщения',exact:true}).click();
         const events=page.locator('[data-membership-event]');await events.first().waitFor();assert.equal(await events.count(),3);
         assert.match(await events.allTextContents().then(x=>x.join(' ')),/добавил.*удалил|удалил.*добавил/s);
         await events.first().getByRole('button').last().click();await page.getByRole('button',{name:'← Назад',exact:true}).click();

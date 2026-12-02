@@ -7,8 +7,8 @@ import { groupMessageControls } from './message-controls';
 
 async function fixture(){
   const accounts=await Promise.all([0,1].map(async()=>{const identity=new WebCryptoIdentity();await identity.create();return{identity,address:await accountIdFromPublicKey(await identity.getPublicKeyBytes())};}));
-  const rooms:GroupRooms[]=[[],[]],files=[new Map<string,Uint8Array>(),new Map<string,Uint8Array>()];let direct=true;
-  const groups=accounts.map((a,index)=>new GroupController({self:a.address,identity:a.identity,active:()=>true,allowed:()=>true,contact:()=>true,
+  const rooms:GroupRooms[]=[[],[]],files=[new Map<string,Uint8Array>(),new Map<string,Uint8Array>()];let direct=true,contact=true;const routes:any[][]=[[],[]];
+  const groups=accounts.map((a,index)=>new GroupController({self:a.address,identity:a.identity,active:()=>true,allowed:()=>true,contact:()=>contact,notificationRoute:async(peer,route)=>{routes[index].push({peer,route});},
     rooms:()=>rooms[index],nodeEnabled:()=>true,
     save:async(value,file,_forget,removed)=>{rooms[index]=restoreGroups(structuredClone(value));if(file)files[index].set(file.hash,file.bytes.slice());for(const hash of removed?.hashes??[])files[index].delete(hash);},
     files:{read:async(_group,hash)=>files[index].get(hash)?.slice()??null,write:async(_group,hash,bytes)=>{files[index].set(hash,bytes.slice());}},
@@ -17,7 +17,7 @@ async function fixture(){
   const group=await groups[0].create('Controls',[accounts[1].address]);
   await vi.waitFor(()=>expect(rooms[1][0]).toBeDefined());await groups[1].accept(group);
   await vi.waitFor(()=>expect(rooms.every(([room])=>!!room.mls)).toBe(true));
-  return{accounts,groups,rooms,files,group,setDirect:(value:boolean)=>{direct=value;},close:()=>{groups.forEach(g=>g.close());accounts.forEach(a=>a.identity.dispose());}};
+  return{accounts,groups,rooms,files,group,routes,setContact:(value:boolean)=>{contact=value;},setDirect:(value:boolean)=>{direct=value;},close:()=>{groups.forEach(g=>g.close());accounts.forEach(a=>a.identity.dispose());}};
 }
 
 it('persists stop/resume and deletes only local file content while keeping duplicate ciphertext suppressed',async()=>{
@@ -74,5 +74,20 @@ it('delivers an author-signed pack request inside the group, preserves it on rel
     expect(f.rooms[1][0].entries.some(entry=>entry.id===invalid)).toBe(false); forged.mockRestore();
     await f.groups[1].hideMessages(f.group,[id]);
     expect(f.rooms[1][0].entries.find(entry=>entry.id===id)?.packRequest).toBeUndefined();
+  }finally{f.close();}
+},15000);
+
+it('exchanges signed group notification routes without personal-contact grants and rejects forged or stale routes',async()=>{
+  const f=await fixture();
+  try{
+    f.setContact(false);
+    const route={provider:'https://automesh.online/api/notifications',device:'a'.repeat(43),updatedAt:Date.now(),enabled:true,hasNode:true};
+    await f.groups[0].sendNotificationRoute(f.group,f.accounts[1].address,route);
+    await vi.waitFor(()=>expect(f.routes[1]).toHaveLength(1));expect(f.routes[1][0].route).toEqual(route);
+    const {signGroupNotification}=await import('./mls');
+    const frame=await signGroupNotification(f.group,2,f.accounts[0].address,route,f.accounts[0].identity);
+    await f.groups[1].receive(f.accounts[0].address,frame);expect(f.routes[1]).toHaveLength(1);
+    const signed=await signGroupNotification(f.group,1,f.accounts[0].address,route,f.accounts[0].identity);
+    await f.groups[1].receive(f.accounts[0].address,{...signed,route:{...route,provider:'https://other.example.org/api/notifications'}});expect(f.routes[1]).toHaveLength(1);
   }finally{f.close();}
 },15000);
