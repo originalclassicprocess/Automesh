@@ -45,3 +45,14 @@ it('syncs settings and member photos without personal contact grants, replays vi
   await wait(()=>states[1][0].owner===users[1].id&&states[2][0].owner===users[1].id);
   await wait(()=>states.slice(1).every(([room])=>groupPhoto(room)===avatarFixture(120)));
 });
+
+it('binds settings notices and their timeline anchors into the owner signature',async()=>{
+  const a=await person(1),group=crypto.randomUUID(),id=crypto.randomUUID(),anchor=crypto.randomUUID();
+  const claim=await signGroupAppearance(group,{kind:'settings',by:a.id,revision:2,epoch:1,title:'Renamed',photo:'',
+    event:{photo:true,title:true,after:[anchor],at:12345,id}},a.identity);
+  expect(await verifyGroupAppearance(group,parseGroupAppearance(claim)!)).toBe(true);
+  if(claim.kind!=='settings')throw Error('fixture');
+  expect(await verifyGroupAppearance(group,{...claim,event:{...claim.event!,after:[]}})).toBe(false);
+  expect(await verifyGroupAppearance(group,{...claim,event:{...claim.event!,title:undefined}})).toBe(false);
+  expect(parseGroupAppearance({...claim,event:{...claim.event!,after:['bad']}})).toBeUndefined();
+});

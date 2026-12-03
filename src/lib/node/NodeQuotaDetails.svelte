@@ -33,6 +33,11 @@
     <p class="note">{$i18n.text('Сообщение группы занимает один слот для всех получателей. Файл дополнительно занимает один файловый слот. Квота учитывается у первого загрузившего.')}</p>
   {/if}
 {:else}<p class="note">{$i18n.text("Квота не получена. Проверьте связь с нодой; она должна поддерживать передачу сведений о квотах.")}</p>{/if}
+{#if snapshot?.groupState}
+  <p class="heading">{$i18n.text('Синхронизация групп')}</p>
+  <dl><div><dt>{$i18n.text('Состав и состояние групп')}</dt><dd>{$i18n.system(formatBytes(snapshot.groupState.bytes))} / {$i18n.system(formatBytes(snapshot.groupState.profileMaxBytes))}</dd></div></dl>
+  <p class="note">{$i18n.text('Зашифрованные состояния и подписанные изменения хранятся отдельно от очереди сообщений и файлов.')}</p>
+{/if}
 {#if snapshot}<small>{$i18n("m_9fa2d4473d85", {v0: (new Date(snapshot.checkedAt).toLocaleTimeString($uiLocale)), v1: (fresh?'':$i18n.text("Текущая доступность квоты не подтверждена."))})}</small>{/if}
 <style>
   .heading{font-size:13px;font-weight:600;margin:12px 0 8px}dl{font-size:13px;margin:0}dl div{display:flex;justify-content:space-between;gap:12px;padding:7px 0;border-bottom:1px solid var(--line);flex-wrap:wrap}dt{color:var(--muted)}dd{margin:0;font-variant-numeric:tabular-nums}.note,small{font-size:12px;color:var(--muted);line-height:1.5}.note{margin:10px 0}small{display:block}

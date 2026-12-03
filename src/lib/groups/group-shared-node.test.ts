@@ -23,7 +23,7 @@ async function runtime() {
   const fixtures=new URL('../../../nodes/test/fixtures.mjs',import.meta.url).href;
   return { ...(await import(/* @vite-ignore */ url)), ...(await import(/* @vite-ignore */ fixtures)) };
 }
-async function fixture() {
+async function fixture(recovery=false) {
   const {createNodeService,protector}=await runtime();
   const root=await mkdtemp(join(tmpdir(),'automesh-shared-e2e-')),hosts=['127.0.0.1:0'];
   const secretProtector=protector();
@@ -33,7 +33,7 @@ async function fixture() {
   hosts.push('127.0.0.1:'+server.address().port);let url='http://'+hosts[1];
   const accounts=await Promise.all([1,2,3].map(async()=>{const identity=new WebCryptoIdentity();await identity.create();return {
     identity,address:await accountIdFromPublicKey(await identity.getPublicKeyBytes()),
-    publicKey:Buffer.from(await identity.getPublicKeyBytes()).toString('hex') };}));
+    key:await crypto.subtle.generateKey({name:'AES-GCM',length:256},false,['encrypt','decrypt']),publicKey:Buffer.from(await identity.getPublicKeyBytes()).toString('hex') };}));
   await service.state.change((s:any)=>{s.owner={address:accounts[0].address,publicKey:accounts[0].publicKey};
     s.primaryAddress=accounts[0].address;
     s.members=accounts.slice(0,2).map(a=>({address:a.address,publicKey:a.publicKey,senders:[]}));});
@@ -43,18 +43,20 @@ async function fixture() {
   let direct=true,authorOnline=true,corruptParts=false,interruptSelfAck=false,interruptCancel=false;
   const states:CourierState[]=accounts.map(()=>emptyCourierState()),workers:CourierController[]=[],calls:{actor:number;path:string}[]=[];
   const groups=accounts.map((account,index)=>new GroupController({self:account.address,identity:account.identity,
-    active:()=>index!==0||authorOnline,contact:()=>true,allowed:()=>true,rooms:()=>rooms[index],nodeEnabled:()=>true,
+    recoveryKey:()=>recovery?account.key:null,active:()=>index!==0||authorOnline,contact:()=>true,allowed:()=>true,rooms:()=>rooms[index],nodeEnabled:()=>true,
     save:async(value,file)=>{rooms[index]=restoreGroups(structuredClone(value));if(file)files[index].set(file.hash,file.bytes.slice());},
     files:{read:async(_group,hash)=>files[index].get(hash)?.slice()??null,write:async(_group,hash,bytes)=>{files[index].set(hash,bytes.slice());}},
     transport:{ready:()=>direct,send:async(peer,frame)=>{if(!direct)throw Error('direct offline');
       const target=accounts.findIndex(a=>a.address===peer);queueMicrotask(()=>void groups[target].receive(account.address,frame));}},
   }));
+  let nextApiAt=0;
   async function api(index:number,path:string,body:unknown) {
     calls.push({actor:index,path});
     const interrupt=interruptSelfAck&&index===1&&path==='/outbox/group/put';
     if(interrupt){interruptSelfAck=false;const copy={...body as Record<string,unknown>};delete copy.selfReceipt;body=copy;}
     // Respect the production proof/request rate budget even on fast loopback.
-    await new Promise(resolve=>setTimeout(resolve,20));
+    const delay=recovery?Math.max(0,nextApiAt-Date.now()):20;nextApiAt=Math.max(Date.now(),nextApiAt)+80;
+    await new Promise(resolve=>setTimeout(resolve,delay));
     const a=accounts[index],raw=JSON.stringify(body),digest=await sha256Hex(new TextEncoder().encode(raw));
     const challenge=await(await fetch(url+'/node/challenge',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({address:a.address,method:'POST',path,digest})})).json();
     const proof={address:a.address,publicKey:a.publicKey,challenge:challenge.challenge,
@@ -72,12 +74,12 @@ async function fixture() {
     const account=accounts[index],g=groups[index];
     const c=new CourierController({...account,state:()=>states[index],update:value=>{states[index]=value;},chats:emptySessionChats,
       persist:async()=>true,receive:()=>{throw Error('private traffic not expected');},delivery:()=>{},publish:async()=>{},error:()=>{},
-      groups:{posts:file=>g.nodePosts(file),eligible:(ref,peer)=>g.canStoreOnNode(ref,peer),status:(ref,peer,value)=>g.recordNodeStatus(ref,peer,value),
+      groups:{...(recovery?{recovery:{prepare:()=>g.prepareRecovery(),records:()=>g.recoveryRecords(),receive:(value:unknown)=>g.receiveRecovery(value),replay:()=>g.replayRecovery()}}:{}),posts:file=>g.nodePosts(file),eligible:(ref,peer)=>g.canStoreOnNode(ref,peer),status:(ref,peer,value)=>g.recordNodeStatus(ref,peer,value),
         receive:(peer,frame,node)=>g.receiveNodePost(peer,frame,node),
         shared:{posts:includeStopped=>g.sharedNodePosts(includeStopped),eligible:ref=>g.canStoreShared(ref),receive:(peer,job,node)=>g.receiveSharedNode(peer,job,node),
-          record:(ref,statuses,storage)=>g.recordSharedNodeState(ref,statuses,storage),
+          record:(ref,statuses,storage,proofs)=>g.recordSharedNodeState(ref,statuses,storage,proofs),
           progress:(ref,bytes)=>progress.push({actor:index,hash:ref.hash,bytes,uploading:true})},
-        files:{progress:(ref,bytes,uploading)=>progress.push({actor:index,hash:ref.hash,bytes,uploading}),load:ref=>g.readFile(ref.group,ref.hash),receive:(peer,frame,node,offer)=>g.receiveNodeFile(peer,frame,node,offer),
+        files:{claim:ref=>g.claimFileDownload(ref),progress:(ref,bytes,uploading)=>progress.push({actor:index,hash:ref.hash,bytes,uploading}),load:ref=>g.readFile(ref.group,ref.hash),receive:(peer,frame,node,offer)=>g.receiveNodeFile(peer,frame,node,offer),
           allowed:(ref,peer,offer)=>!!g.nodeFileOffer(ref,peer,offer),accepted:()=>true,
           complete:(ref,peer,node,offer,bytes)=>g.completeNodeFile(ref,peer,node,offer,bytes)}},
       files:{load:async()=>null,offer:()=>{throw Error('private file not expected');},accepted:()=>false,complete:async()=>{throw Error('private file not expected');},progress:()=>{},
@@ -108,7 +110,7 @@ async function fixture() {
     },
     corrupt:(enabled:boolean)=>{corruptParts=enabled;},interruptSelfReceipt:()=>{interruptSelfAck=true;},
     interruptCancellation:()=>{interruptCancel=true;},
-    disconnect:()=>{direct=false;},offline:()=>{direct=false;authorOnline=false;},online:()=>{authorOnline=true;},
+    connect:()=>{direct=true;},disconnect:()=>{direct=false;},offline:()=>{direct=false;authorOnline=false;},online:()=>{authorOnline=true;},
     close:async()=>{workers.forEach(c=>c.stop());await Promise.all(workers.map(c=>c.settled()));groups.forEach(g=>g.close());
       await service.close();accounts.forEach(a=>a.identity.dispose());await rm(root,{recursive:true,force:true});},
   };
@@ -211,7 +213,7 @@ it('cancels a node copy recovered from group history, preserves an earlier recip
     await new Promise(resolve=>setTimeout(resolve,2100));f.states[0]={...f.states[0],node:f.source,enabled:true};
     const sender=f.worker(0);await f.poll(sender);await f.sourceFor(1);await f.poll(f.worker(1));await f.poll(sender);
     const record=f.service.courier.groups.records.values().next().value;
-    expect(Object.keys(record.receipts)).toContain(f.accounts[1].address);
+    expect(Object.keys({...record.receipts,...record.directReceipts})).toContain(f.accounts[1].address);
     await expect(f.api(2,'/outbox/group/cancel',{id:record.id})).rejects.toThrow();
     expect(record.status).toBe('stored');
     // A restored history may have custody metadata but no client outbox index.
@@ -335,5 +337,61 @@ it('acknowledges a replacement custodian from the original durable copy without 
     expect(f.calls.filter(c=>c.actor===2&&c.path==='/group-inbox/parts')).toHaveLength(downloads);
     expect(f.service.courier.attachments.stats().files).toBe(0);
     expect(f.service.courier.groups.records.values().next().value.status).toBe('acknowledged');
+  }finally{await f.close();}
+},60000);
+
+it('restores a missing group and its node backlog through signed HTTP without any other participant online',async()=>{
+  const f=await fixture(true);
+  try{
+    f.disconnect();f.states[0]={...f.states[0],node:f.source,enabled:true};f.states[1]={...f.states[1],node:f.source,enabled:true};
+    const author=f.worker(0),absent=f.worker(1);
+    for(let i=0;i<4;i++){await f.poll(author);await f.poll(absent);}
+    const before=await f.api(1,'/group-state/list',{});
+    expect(before.records.some((r:any)=>r.body.kind==='checkpoint'&&r.body.from===f.accounts[1].address)).toBe(true);
+    expect(before.records.some((r:any)=>r.body.kind==='checkpoint'&&r.body.from===f.accounts[0].address)).toBe(false);
+    const privateCopy=[...f.groups[0].recoveryRecords()].find(a=>a.body.kind==='checkpoint')!;
+    await expect(f.api(2,'/group-state/put',{value:privateCopy})).rejects.toThrow('group_state_denied');
+    await f.groups[0].exclude(f.group,f.accounts[2].address);
+    await f.groups[0].updateSettings(f.group,'Changed during absence','');
+    const id=await f.groups[0].send(f.group,'Durable offline backlog');
+    for(let i=0;i<6;i++)await f.poll(author);
+    author.stop();absent.stop();f.offline();f.rooms[1]=[];
+    const returning=f.worker(1);
+    for(let i=0;i<8;i++)await f.poll(returning);
+    expect(f.rooms[1][0].title).toBe('Changed during absence');
+    expect(f.rooms[1][0].members).not.toContain(f.accounts[2].address);
+    expect(f.rooms[1][0].entries.find(e=>e.id===id)?.text).toBe('Durable offline backlog');
+    expect(f.rooms[1][0].receiveOnly).toBe(true);
+    expect(f.rooms[1][0].repair).toBeDefined();
+  }finally{await f.close();}
+},60000);
+
+it('stops a partial node upload after all original recipients save over P2P and stays stopped after restart',async()=>{
+  const f=await fixture();
+  try{
+    f.disconnect();const bytes=new Uint8Array(32768*10+12).fill(37);
+    const id=await f.groups[0].send(f.group,'P2P wins remaining upload',undefined,{name:'stop-after-everyone.bin',mime:'application/octet-stream',bytes});
+    const hash=f.rooms[0][0].entries.find(e=>e.id===id)!.hash;
+    await new Promise(resolve=>setTimeout(resolve,2100));f.states[0]={...f.states[0],node:f.source,enabled:true};
+    let sender=f.worker(0);await f.poll(sender);
+    expect(f.service.courier.groups.records.values().next().value.status).toBe('uploading');
+    const chunks=f.calls.filter(c=>c.actor===0&&c.path==='/outbox/file/part').length;
+    expect(chunks).toBe(8);const oldQueue=structuredClone(f.states[0].sharedQueue);
+    f.connect();
+    for(const n of [1,2]){
+      const entry=f.rooms[0][0].entries.find(e=>e.id===id)!;
+      await f.groups[n].receive(f.accounts[0].address,{type:'message',group:f.group,packet:entry.packet,seal:entry.nodeSeal});
+      await f.groups[n].obtainFile(f.group,hash);
+    }
+    await vi.waitFor(()=>expect(f.rooms[0][0].entries.find(e=>e.id===id)?.savedReceipts).toHaveLength(2));
+    f.disconnect();await f.poll(sender);
+    expect(f.service.courier.attachments.stats().files).toBe(0);
+    expect(f.service.courier.groups.records.values().next().value.status).toBe('acknowledged');
+    expect(f.calls.filter(c=>c.actor===0&&c.path==='/outbox/file/part')).toHaveLength(chunks);
+    sender.stop();f.states[0]={...restoreCourierState(structuredClone(f.states[0])),sharedQueue:oldQueue};await f.restartNode();
+    sender=f.worker(0);for(let n=0;n<3;n++)await f.poll(sender);
+    expect(f.states[0].sharedQueue!.pending).toHaveLength(0);
+    expect(f.calls.filter(c=>c.actor===0&&c.path==='/outbox/file/part')).toHaveLength(chunks);
+    expect(f.service.courier.attachments.stats().files).toBe(0);
   }finally{await f.close();}
 },60000);

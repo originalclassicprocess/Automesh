@@ -1,3 +1,4 @@
+import {COURIER_TTL} from '$lib/node/courier-protocol';
 import { restoreMembershipEvents } from './membership-events';
 import type { IdentityProvider } from '$lib/identity/identity';
 import { acceptGroupWelcome, applyGroupChange, createGroupChange, signMembership, validateJoinKey, verifyMembership } from './mls';
@@ -37,6 +38,37 @@ export class GroupMembership {
       owner:self, target, title:room.title, members:[...room.members, target] }, identity);
     await this.port.save({ ...room, offer });
     void this.port.deliver(target, offer);
+  }
+
+  async rotate(room:GroupRoom){
+    if(!room.mls||room.owner!==this.port.self||room.plan||room.leaving)throw Error('group_change_unavailable');
+    const plan=await signMembership({type:'group-plan',group:room.id,epoch:epochOf(room),change:crypto.randomUUID(),
+      owner:room.owner,target:room.owner,nextOwner:room.owner,members:room.members,rotate:true},this.port.identity);
+    // Compute and durably commit the fresh epoch BEFORE announcing it. A
+    // different device of the same account must never recreate this Commit.
+    await this.commit(room,plan);
+  }
+
+  async recover(room:GroupRoom,target:string,packet:string){
+    const done=room.changes?.find(change=>change.plan.target===target&&change.plan.key===packet);
+    if(done&&room.members.includes(target))return room.changes!.slice(-2);
+    if(!room.mls||room.owner!==this.port.self||room.leaving||room.plan||target===room.owner||
+      !this.port.allowed(target)||!await validateJoinKey({...room,members:[...room.members.filter(p=>p!==target),target]},target,packet))
+      throw Error('group_change_unavailable');
+    // Reserve room for BOTH compatible commits before changing membership.
+    // A recovery must not remove someone and then stop at the replay-window cap.
+    if((room.changes?.length??0)>=GROUP_CHANGE_HISTORY-1){
+      const first=room.changes![0].plan.epoch;
+      if(room.members.some(peer=>peer!==this.port.self&&peer!==target&&(room.memberEpochs?.[peer]??1)<=first))throw Error('group_change_history_pending');
+    }
+    if(room.members.includes(target)){
+      await this.exclude(room,target);room=this.port.rooms().find(value=>value.id===room.id)!;
+    }
+    if(room.members.length>=MAX_GROUP_MEMBERS)throw Error('group_change_unavailable');
+    const offer=await signMembership({type:'group-offer',group:room.id,epoch:epochOf(room),change:crypto.randomUUID(),
+      owner:room.owner,target,title:room.title,members:[...room.members,target]},this.port.identity);
+    await this.start(room,target,room.owner,packet,offer);
+    return this.port.rooms().find(value=>value.id===room.id)!.changes!.slice(-2);
   }
 
   async exclude(room: GroupRoom, target: string) {
@@ -91,11 +123,11 @@ export class GroupMembership {
     const { self } = this.port, plan = room.plan;
     if (!room.mls || room.departed) return;
     if (!plan) {
-      const request = room.leaves?.find(leave => leave.epoch === epochOf(room) && leave.by !== self && room.members.includes(leave.by));
+      const request = room.leaves?.find(leave => leave.epoch <= epochOf(room) && leave.epoch >= (room.memberSince?.[leave.by]??epochOf(room)) && leave.by !== self && room.members.includes(leave.by));
       if (request && room.owner === self && !room.leaving) await this.start(room, request.by, self);
       return;
     }
-    if (plan.key || self !== plan.nextOwner) return;
+    if (plan.rotate || plan.key || self !== plan.nextOwner) return;
     await this.commit(room, plan);
   }
 
@@ -122,16 +154,18 @@ export class GroupMembership {
     const leaving = !removed && room.leaving ? await signMembership({
       type:'group-leave', group:room.id, epoch, by:this.port.self,
     }, this.port.identity) : undefined;
-    const leave = !plan.key ? (room.leaving?.by === plan.target ? room.leaving : room.leaves?.find(value => value.by === plan.target && value.epoch === plan.epoch)) : undefined;
-    const event = {id:plan.change,epoch,kind:plan.key ? 'added' as const : leave || plan.target === plan.owner ? 'left' as const : 'removed' as const,
+    const leave = !plan.key ? (room.leaving?.by === plan.target ? room.leaving : room.leaves?.find(value => value.by === plan.target && value.epoch <= plan.epoch && value.epoch >= (room.memberSince?.[value.by]??plan.epoch))) : undefined;
+    const event = {id:plan.change,epoch,kind:plan.rotate?'recovered' as const:plan.key ? 'added' as const : leave || plan.target === plan.owner ? 'left' as const : 'removed' as const,
       actor:plan.owner,target:plan.target,actorName:room.profiles?.[plan.owner]?.nickname,targetName:room.profiles?.[plan.target]?.nickname};
-    const next = { ...room, mls, epoch, membershipEvents:restoreMembershipEvents([...(room.membershipEvents ?? []),event]), owner:plan.nextOwner, members:plan.members, leaving,
+    const pastStates=room.receiveOnly&&room.restorePending&&room.mls?[...(room.pastStates??[]).filter(s=>s.epoch!==plan.epoch),{mls:room.mls,epoch:plan.epoch,members:room.members,until:Date.now()+COURIER_TTL}].slice(-GROUP_CHANGE_HISTORY):room.pastStates;
+    const next = { ...room, mls, epoch, pastStates, membershipEvents:restoreMembershipEvents([...(room.membershipEvents ?? []),event]), owner:plan.nextOwner, members:plan.members, leaving,
       departed:removed ? this.port.self : undefined, offer:undefined, draft:undefined, keys:{}, plan:undefined,
+      memberSince:Object.fromEntries(plan.members.map(peer=>[peer,plan.key&&peer===plan.target?epoch:room.memberSince?.[peer]??plan.epoch])),
       memberEpochs:Object.fromEntries(plan.members.map(peer => [
         peer, peer === this.port.self ? epoch : peer === plan.target ? plan.epoch : room.memberEpochs?.[peer] ?? 1,
       ])),
       welcome:removed || !room.welcomeProof ? undefined : room.welcome,
-      welcomeProof:removed ? undefined : room.welcomeProof, leaves:undefined,
+      welcomeProof:removed ? undefined : room.welcomeProof, leaves:room.leaves?.filter(value=>value.by!==plan.target&&plan.members.includes(value.by)),
       entries:room.entries.map(entry => ({ ...entry, audience:groupAudience(room, entry) })),
       actions:room.actions?.filter(entry => entry.action?.kind !== 'pin' || plan.members.includes(entry.from)),
       changes:[...(room.changes ?? []), { plan, commit, previous, ...(leave ? {leave} : {}) }].slice(-GROUP_CHANGE_HISTORY) };
@@ -177,15 +211,16 @@ export class GroupMembership {
       return;
     }
     if (!room || room.departed) return;
+    const staleLeave=frame.type==='group-leave'&&frame.epoch<epochOf(room)&&room.members.includes(frame.by)&&frame.by!==room.owner&&frame.epoch>=(room.memberSince?.[frame.by]??epochOf(room));
     if (frame.type === 'group-leave' && frame.epoch < epochOf(room)) {
       const change = room.changes?.find(value => value.plan.epoch === frame.epoch && !value.plan.key && value.plan.target === frame.by);
       if (change && !change.leave && change.previous.includes(frame.by) && await verifyMembership(frame,frame.by)) {
         await this.port.save({...room, changes:room.changes?.map(value => value === change ? {...value,leave:frame} : value),
           membershipEvents:room.membershipEvents?.map(value => value.id === change.plan.change ? {...value,kind:'left' as const} : value)});
       }
-      return;
+      if(!staleLeave)return;
     }
-    if (frame.epoch !== epochOf(room)) {
+    if (frame.epoch !== epochOf(room)&&!staleLeave) {
       // A missed Welcome may still be needed by someone removed in a later epoch.
       if (frame.type === 'group-join' && room.changes?.some(({ plan }) =>
         plan.target === peer && plan.key === frame.packet && matches(frame, plan))) void this.sync(room, peer, frame.epoch);
@@ -246,6 +281,8 @@ export class GroupMembership {
     if (!room.mls) {
       if (!room.offer || !room.draft || plan.target !== this.port.self || !matches(plan, room.offer) ||
         plan.key !== room.draft.packet || plan.nextOwner !== room.owner || !sameMembers(plan.members, room.offer.members)) return;
+    } else if(plan.rotate){
+      if(plan.owner!==plan.target||plan.nextOwner!==room.owner||!sameMembers(plan.members,room.members))return;
     } else if (plan.key) {
       if (room.members.includes(plan.target) || plan.nextOwner !== room.owner ||
         !sameMembers(plan.members, [...room.members, plan.target]) ||
@@ -253,9 +290,9 @@ export class GroupMembership {
     } else if (!room.members.includes(plan.target) || !sameMembers(plan.members, room.members.filter(id => id !== plan.target)) ||
       (plan.target === room.owner ? !plan.members.includes(plan.nextOwner) : plan.nextOwner !== room.owner)) return;
     if (plan.nextOwner === this.port.self) this.checkReplayWindow(room, plan);
-    const next = { ...room, plan, offer:plan.key ? room.offer : undefined };
+    const next = { ...room, plan, ...(plan.rotate&&plan.nextOwner===this.port.self?{receiveOnly:true as const,restorePending:undefined}:{}), offer:plan.key ? room.offer : undefined };
     await this.port.save(next);
-    if (plan.nextOwner === this.port.self) await this.resume(next);
+    if (!plan.rotate&&plan.nextOwner === this.port.self) await this.resume(next);
     else await this.acknowledgePlan(next, plan);
   }
 

@@ -1,3 +1,6 @@
+import {verifyGroupDelivery} from './group-delivery-proof';
+import {GroupStateSync} from './group-state-sync';
+import type {GroupArchive} from '$lib/groups/recovery';
 import type { IdentityProvider } from '$lib/identity/identity';
 import { deliveryIssueForError, deliveryIssueText, safeDeliveryErrorCode, type DeliveryIssue } from '$lib/application/delivery-issues';
 import type { ChatMessage } from '$lib/chat/ChatService';
@@ -20,7 +23,7 @@ import type { GroupNodeStatus, GroupEntry } from '$lib/groups/storage';
 import { createAttachmentManifest, decryptAttachmentPart, encryptAttachmentPart, attachmentHash, FILE_CONTENT_PREFIX, EPHEMERAL_FILE_PREFIX, validateManifest, validateSharedManifest, type AttachmentManifest } from './attachment-crypto';
 import { SharedGroupOutbox, emptySharedQueue } from './shared-group-outbox';
 import { transferredPartBytes } from '$lib/chat/transfer-progress';
-import { GROUP_QUEUE_PROTOCOL, groupQueueId } from './group-queue-protocol';
+import { GROUP_QUEUE_PROTOCOL, groupQueueId, groupQueueRecipients } from './group-queue-protocol';
 import { parseGroupSeal, type GroupSharedPost } from '$lib/groups/node-object';
 import type { DeliverySource, GroupQueueSource } from './courier-crypto';
 import { ATTACHMENT_PROTOCOL, FILE_POLICY_BYTES } from './attachment-protocol.js';
@@ -43,6 +46,7 @@ const keyLookupIssue=(error:unknown):DeliveryIssue=>error instanceof Error&&['pr
 const GROUP_FILE_PREFIX = '\u0000automesh-group-file-v1:';
 type Port = { address: string; identity: IdentityProvider; state(): CourierState; update(s: CourierState): void;
   groups?: {
+    recovery?:{prepare():Promise<void>;records():Iterable<GroupArchive>;receive(value:unknown):Promise<void>;replay():Promise<void>};
     posts(file?: boolean): Iterable<GroupNodePost>;
     eligible(ref: GroupNodeReference, peer: string): boolean;
     release?(ref: GroupNodeReference, peer: string): boolean;
@@ -52,12 +56,13 @@ type Port = { address: string; identity: IdentityProvider; state(): CourierState
     shared?:{
       posts(includeStopped?:boolean):Iterable<GroupSharedPost>;eligible(ref:GroupNodeReference):boolean;
       receive(peer:string,job:CourierJob,node:string):Promise<{ref:GroupNodeReference;manifest?:AttachmentManifest}|undefined>;
-      record(ref:GroupNodeReference,statuses:Record<string,GroupNodeStatus>,storage:NonNullable<GroupEntry['nodeStorage']>):Promise<void>;
+      record(ref:GroupNodeReference,statuses:Record<string,GroupNodeStatus>,storage:NonNullable<GroupEntry['nodeStorage']>,proofs?:NonNullable<GroupSharedPost['directReceipts']>):Promise<void>;
       activity?(ref:GroupNodeReference,active:boolean):void;
       progress?(ref:GroupNodeReference,bytes:number):void;
       canceling?(ref:GroupNodeReference,active:boolean):void;
     };
     files?: {
+      claim?(ref:GroupNodeReference):(()=>void)|undefined;
       progress?(ref: GroupNodeReference, bytes: number, uploading: boolean): void;
       load(ref: GroupNodeReference): Promise<Uint8Array | null>;
       receive(peer: string, frame: Extract<GroupFrame, { type:'message' }>, node: string, offer: FileOffer): Promise<GroupNodeReference | undefined>;
@@ -120,18 +125,21 @@ export class CourierController {
   private prekeysRevokeChecked=new Map<string,number>();
   private keySourceRetryAt=new Map<string,{at:number;issue:DeliveryIssue}>();
   private sharedOutbox?:SharedGroupOutbox;
+  private groupStateSync?:GroupStateSync;
+  private groupReceiptOffsets=new Map<string,number>();
   private groupPolls=new Map<string,Promise<void>>();
   private groupInboxes=new Map<string,{at:number;cursor:string}>();
   private sharedSupported=false;
   constructor(private port: Port) {
     const groups=port.groups;
+    if(groups?.recovery)this.groupStateSync=new GroupStateSync({self:port.address,active:()=>this.active,groups:groups.recovery,request:(source,path,body)=>this.requestAt(source,path,body,true)});
     if(groups?.shared&&groups.files)this.sharedOutbox=new SharedGroupOutbox({
       identity:port.identity,address:port.address,active:()=>this.active,enabled:()=>port.state().enabled,node:()=>port.state().node,
       state:()=>port.state().sharedQueue??emptySharedQueue(),update:sharedQueue=>this.update({...port.state(),sharedQueue}),
       persist:()=>this.persist(),request:(path,body)=>this.request(path,body),pace:ms=>this.pace(ms),wake:()=>this.wake(),error:value=>port.error(value),
       notification:(ref,providers)=>port.groupNotification?.(ref,providers)??Promise.resolve(undefined),
       groups:{posts:includeStopped=>groups.shared!.posts(includeStopped),eligible:ref=>groups.shared!.eligible(ref),
-        record:(ref,statuses,storage)=>groups.shared!.record(ref,statuses,storage),load:ref=>groups.files!.load(ref),activity:(ref,active)=>groups.shared!.activity?.(ref,active),
+        record:(ref,statuses,storage,proofs)=>groups.shared!.record(ref,statuses,storage,proofs),load:ref=>groups.files!.load(ref),activity:(ref,active)=>groups.shared!.activity?.(ref,active),
         progress:(ref,bytes)=>groups.shared!.progress?.(ref,bytes),canceling:(ref,active)=>groups.shared!.canceling?.(ref,active)} });
   }
   stop() { for(const [id,{peer}] of this.activities)this.activity(peer,id,undefined);this.active = false; this.abort.abort(); clearTimeout(this.timer); this.fileReplies.clear();for(const timer of this.directReplies.values())clearTimeout(timer);this.directReplies.clear(); }
@@ -483,6 +491,9 @@ export class CourierController {
       return status;
     });
     this.health.queue=readQueueSnapshot(health);
+    if(health.groupStateProtocol==='automesh-group-state-v1'&&this.groupStateSync){
+      try{await this.groupStateSync.poll(this.port.state().node!,this.port.state().enabled);}catch(error){this.current();this.trace({failure:deliveryFailure(error)});}
+    }
     this.sharedSupported=health.groupQueueProtocol===GROUP_QUEUE_PROTOCOL;
     this.report('connected',health.routes?.localInternet==='connected'?'connected':health.routes?.internet??health.status??'connecting',health.routes?.lan);
     this.releaseDeliveredCopies(health.inventoryProtocol==='automesh-outbox-inventory-v1');
@@ -805,7 +816,9 @@ export class CourierController {
         : this.requestAt(source,path.replace('/inbox/','/receive/'),{...value,grant:source.grant},true)
       : this.request(path,value);
     return Object.assign(async (id: string, receipt: string) => {
-      const result = await request('/inbox/ack', { id, receipt });
+      const post=[...this.port.groups?.shared?.posts(true)??[]].find(post=>groupQueueId(post.seal).replaceAll('-','')===id.replaceAll('-',''));
+      const directReceipt=post?.directReceipts?.find(proof=>proof.by===this.port.address);
+      const result = await request('/inbox/ack', { id, receipt,...directReceipt&&source&&'groupQueue' in source?{directReceipt}:{} });
       if (result.acknowledged !== true) throw new Error('invalid_courier_receipt');
     }, { pull: true,...source?{source}:{}, chunk: async (proof: Parameters<NonNullable<CourierReply['chunk']>>[0], signal: AbortSignal) => {
       this.current(); if (signal.aborted) throw new Error('courier_session_closed');
@@ -886,11 +899,28 @@ export class CourierController {
       if(this.groupPolls.has(key)||Date.now()-(this.groupInboxes.get(key)?.at??0)<5000)continue;
       const previous=this.groupInboxes.get(key);this.groupInboxes.set(key,{at:Date.now(),cursor:previous?.cursor??''});
       const task=(async()=>{
+        if(this.groupStateSync)await this.groupStateSync.poll(source).catch(()=>{});
         const result=await this.requestAt(source,'/group-inbox/list',{cursor:previous?.cursor??''},true);this.current();
         if(result.protocol!=='automesh-inbox-v1'||!Array.isArray(result.deliveries)||result.deliveries.length>8||typeof result.cursor!=='string'||result.cursor!==''&&!/^[a-f0-9]{32}$/.test(result.cursor))throw Error('invalid_group_queue_status');
         for(const data of result.deliveries){
           if(data?.from!==source.address||!data.job?.body?.shared)throw Error('invalid_group_batch');
           try{await this.receive(data,this.httpReply(source));}catch(error){this.current();if(!(error instanceof Error&&error.message==='group_node_not_saved'))throw error;}
+        }
+        if(result.groupReceiptProtocol==='automesh-group-receipts-v1'){
+          const posts=[...this.port.groups!.shared!.posts(true)].filter(post=>post.seal.body.expiresAt>Date.now()&&
+            !groupQueueRecipients(post.seal).every(peer=>post.directReceipts?.some(proof=>proof.by===peer)));
+          const offset=(this.groupReceiptOffsets.get(key)??0)%Math.max(posts.length,1),selected=[...posts.slice(offset),...posts.slice(0,offset)].slice(0,8);
+          this.groupReceiptOffsets.set(key,offset+selected.length);
+          if(selected.length){const states=await this.requestAt(source,'/group-inbox/receipts',{ids:selected.map(post=>groupQueueId(post.seal)),ownReceipts:selected.flatMap(post=>{const receipt=post.directReceipts?.find(proof=>proof.by===this.port.address);return receipt?[{id:groupQueueId(post.seal),receipt}]:[];})},true);this.current();
+            if(states?.protocol!==GROUP_QUEUE_PROTOCOL||!Array.isArray(states.objects)||states.objects.length>8)throw Error('invalid_group_queue_status');
+            for(const object of states.objects){const post=selected.find(post=>groupQueueId(post.seal)===object.id);if(!post)throw Error('invalid_group_queue_status');
+              const packet=base64(unbase64(post.packet.replaceAll('+','-').replaceAll('/','_').replaceAll('=','')));
+              const verified=await verifyGroupDelivery(post.seal,packet,object);this.current();
+              const statuses=Object.fromEntries(verified.received.map(peer=>[peer,'delivered' as const]));
+              await this.port.groups!.shared!.record({group:post.group,hash:post.hash,shared:true,...post.manifest?{file:true}:{}},statuses,
+                {courier:source.address,custodian:object.custodian,expiresAt:object.expiresAt,status:object.status},verified.proofs);
+            }
+          }
         }
         this.groupInboxes.set(key,{at:Date.now(),cursor:result.cursor});
         if(result.deliveries.length||result.cursor)this.wake();
@@ -1069,6 +1099,7 @@ export class CourierController {
       }
       const reply = this.fileReplies.get(id);
       if (!reply?.chunk || !allowed()) continue;
+      const release=group&&groupFiles?.claim?groupFiles.claim(group):()=>{};if(!release)continue;
       let receiptSent = false, fileCommitted = false;
       try {
       validateCourierJob(job, job.body.courier);
@@ -1139,7 +1170,7 @@ export class CourierController {
         this.port.error('Получение файла прервалось. Проверенные части сохранены; повторим при подключении.');
         this.trace({ failure: error instanceof Error && error.message === 'courier_not_saved' ? deliveryFailure(error) : 'Получение файла прервалось. Проверенные части сохранены; повторим при подключении. Подтверждение не отправлено.' });
         if (error instanceof Error && error.message === 'courier_not_saved') throw error;
-      }
+      }finally{release();}
     }
   }
 }

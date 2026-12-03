@@ -162,9 +162,10 @@
       target = '';
     });
   }
+  const recovering = $derived(!!room.receiveOnly || !!room.repair);
   const updatingKeys = $derived(!!room.plan && !room.plan.key);
   const draftBytes = $derived(new TextEncoder().encode(draft.trim()).length);
-  const canCompose = $derived(!busy && !blocked && !updatingKeys && !voiceBusy);
+  const canCompose = $derived(!busy && !blocked && !updatingKeys && !room.receiveOnly && !room.repair && !voiceBusy);
   const canSend = $derived(canCompose && (draftBytes > 0 || attachments.length > 0) && draftBytes <= GROUP_TEXT_BYTES);
   const foldNickname = (value: string) => value.normalize('NFKC').toLocaleLowerCase();
   const mentionCandidates = $derived.by(() => {
@@ -596,7 +597,15 @@
 </script>
 {#snippet systemEvent(event:MembershipEvent)}
   <div class="group-system-event" data-membership-event={event.id}>
-    {#if event.kind === 'left'}
+    {#if event.kind === 'recovered'}
+      <button onclick={() => openProfile(event.target)}>{event.target === self ? $i18n.text('Вы') : event.targetName || name(event.target)}</button>
+      <span>{$i18n.text('восстановил(а) безопасное подключение')}</span>
+    {:else if event.kind === 'settings'}
+      <button onclick={() => openProfile(event.actor)}>{event.actor === self ? $i18n.text('Вы') : event.actorName || name(event.actor)}</button>
+      <span>{$i18n.text(event.title ? event.photo ? 'изменил(а) название и фото группы' : 'переименовал(а) группу в' : 'изменил(а) фото группы')}</span>
+      {#if event.title}<span>«{event.title}»</span>{/if}
+      {#if event.at}<time datetime={new Date(event.at).toISOString()}>{new Date(event.at).toLocaleTimeString($locale,{hour:'2-digit',minute:'2-digit'})}</time>{/if}
+    {:else if event.kind === 'left'}
       <button onclick={() => openProfile(event.target)}>{event.target === self ? $i18n.text('Вы') : event.targetName || name(event.target)}</button>
       <span>{$i18n.text('вышел(-ла) из группы')}</span>
     {:else}
@@ -626,11 +635,15 @@
   {:else}
     <div class="peer-heading">{@render groupHeading()}</div>
   {/if}
+  <div class="chat-heading-actions">
+  <div class="chat-heading-secondary">
   {#if notificationControls}{@render notificationControls()}{/if}
   {#if !links}
     <button type="button" class="select-messages-button" onclick={direct} disabled={blocked}
       title={$i18n.text('Прямое подключение')} aria-label={$i18n.text('Прямое подключение')}><ChatIcon name="qr" /></button>
   {/if}
+  </div>
+  <div class="chat-heading-primary">
   {#if room.mls}
     <button type="button" class="select-messages-button" bind:this={searchButton} onclick={toggleSearch} aria-expanded={searchOpen} disabled={blocked || selecting}
       aria-label={$i18n.text('Поиск в чате')} title={$i18n.text('Поиск по тексту или дате')}><ChatIcon name="search" /></button>
@@ -638,6 +651,8 @@
       aria-pressed={selecting} disabled={blocked || busy}
       aria-label={$i18n.text(selecting ? 'Отмена выбора' : 'Выбрать сообщения')}><ChatIcon name={selecting ? 'close' : 'select'} /></button>
   {/if}
+  </div>
+  </div>
 </div>
 {#if searchOpen}
   <ChatSearch messages={searchable} focus onJump={id => showOriginal(id, 'instant')} onClose={() => closeSearch()} />
@@ -775,6 +790,8 @@
       <div class="join-state">
         {#if room.owner === self}
           <p role="status">{$i18n.text('Чат откроется, когда все приглашённые примут приглашение.')} · {Object.keys(room.keys).length}/{room.members.length - 1}</p>
+        {:else if room.repair}
+          <small class="membership-status" role="status">{$i18n.text('Восстанавливаем безопасное подключение к группе. Отправка станет доступна после обновления ключей.')}</small>
         {:else if room.draft}
           <p role="status">{$i18n.text('Приглашение принято. Ждём ключи от участников группы.')}</p>
           {#if welcomeFailed}<p role="alert">{$i18n.text('Не удалось применить ключи группы. Нажмите «Обновить», чтобы запросить их снова.')}</p>
@@ -808,7 +825,9 @@
 {#if copyFailed}<p role="alert">{$i18n.text('Браузер не разрешил копирование. Можно выделить текст вручную.')}</p>{/if}
 {#if failed && !membersOpen}<p role="alert">{$i18n.text('Действие с группой не выполнено. Проверьте подключение и попробуйте снова.')}</p>{/if}
 {#if room.mls}
-  {#if updatingKeys}
+  {#if recovering}
+    <small class="membership-status" role="status">{$i18n.text("Восстанавливаем безопасное подключение к группе. Отправка станет доступна после обновления ключей.")}</small>
+  {:else if updatingKeys}
     <small class="membership-status" role="status">{$i18n.text('Получаем обновление ключей группы. Пока можно набрать сообщение.')}</small>
   {/if}
   {#if replyDraft}
@@ -1116,8 +1135,6 @@
 {#if editDraft}<EditMessageDialog text={editDraft.text} onSave={saveEdit} onClose={() => { editDraft = undefined; queueRead(); }} />{/if}
 
 <style>
-  .group-heading { flex-wrap:wrap; }
-  @media(max-width:480px){.group-heading .peer-heading{flex-basis:calc(100% - 110px);min-width:90px;}}
   .group-system-event { color:var(--muted); font-size:12px; text-align:center; margin:10px auto; padding:2px 8px; max-width:100%; overflow-wrap:anywhere; }
   .group-system-event button { display:inline; color:inherit; font:inherit; text-decoration:underline; text-underline-offset:2px; min-height:0; max-width:100%; padding:0 2px; border:0; border-radius:0; background:none; vertical-align:baseline; overflow-wrap:anywhere; }
   .group-system-event span { padding:0 2px; }
@@ -1147,11 +1164,6 @@
   .peer-heading strong { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
   .peer-heading .local-agent-avatar { display:grid; }
   .peer-heading .peer-status { overflow:hidden; text-overflow:ellipsis; }
-  @media(max-width:380px) {
-    .group-heading { gap:4px; }
-    .group-heading .local-agent-avatar { display:none; }
-    .group-heading .select-messages-button, .group-heading .chat-back { min-width:36px; }
-  }
   .quick-copy :global(svg) { display:block; width:18px; height:18px; margin:auto; }
   .message-route { display:grid; gap:8px; list-style:none; padding:0; }
   .message-route small { display:block; color:var(--muted); }

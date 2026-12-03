@@ -1,46 +1,88 @@
 # Group chat completion plan
 
-## Next package — prepared 0.5.43 / node 0.4.24, not deployed
+## Current checklist — deployed 0.5.43 / node 0.4.24, 2026-12-02
 
-The user accepted the five remaining implementation items together. Their
-clarification supersedes attempt-style group notifications: only full durable
-node storage triggers a remote delivery wake, for recipients still waiting.
+This is the active checklist. Earlier sections below retain historical evidence.
+Implemented and automated tests do not mean physically accepted on every device.
+App PR #56 is merged; final CI 46923565848 and signed release 46924279641 passed.
+Hosting deployment 46924876906 passed HTTPS/WSS checks. Independent verification
+matched the release attestation and 172 immutable client asset hashes against
+0608ea3280b7da2d6368ef72aad31a8542eeeec9. Two rollback snapshots remain: 0.5.42
+and 0.5.40. Server node update 46922115131 preserved node identity/profiles/data.
+Installed home nodes were not modified or automatically updated.
 
-- [x] P2P-first behavior for online peers; immediate node backup for offline peers.
-- [x] Preserve the signed send-time audience; record independent signed full-copy
-  receipts from P2P instead of duplicating node delivery for those recipients.
-- [x] Queue signed group wakes after full node commit, with pending-receipt checks
-  before retry. Match client fallback to the same storage/connection rules.
-- [x] Upgrade legacy attempt notifications to full-ready notifications and cancel
-  both phases, without letting the earlier phase suppress actual availability.
-- [x] Remove permanent header refresh; retain initial key-recovery retry.
-- [x] Owner-controlled title/group photo and participant photo synchronization.
-- [x] Reuse personal voice recorder, preview, cancellation and send.
-- [x] Reuse one attachments browser in personal/group chats, including links.
-- [x] Local full app/server suite (1651 passed, one platform skip), node suite
-  (97 passed, 22 platform skips), type checks, translations, audit, provenance,
-  production/PWA/package checks and 320/390 px browser fixtures.
-- [ ] Complete final CI, signed publication/deployment and record their evidence.
-- [ ] Physical iPhone/iPad push, installed home-node and remaining acceptance
-  matrix below. Automated Chromium/HTTP tests are not physical acceptance.
+### Prepared 0.5.44 / node 0.4.25 — not deployed (2026-12-03)
 
-Node PR: https://github.com/originalclassicprocess/automesh-nodes/pull/19 (merged;
-its Windows/Linux/macOS checks passed).
-Settings/photos synchronize through authenticated member connections and persist
-locally; this package does not add node-archived group settings or membership.
-No deletion on other users' devices or archive implementation has been added.
-Release preparation must include the versioned release-notes file in both
-canonical repositories before dispatching their publication workflows.
+User testing accepted the general group experience after all members converged,
+but reported a missing group after long absence and repeated 0/100% file work.
+The current package addresses those reports together; the deployed version above
+remains unchanged until the release checks and node review complete.
 
-## Current checklist — deployed 0.5.42, 2026-12-02
+- Persist current participant/settings controls, owner-signed discovery rosters,
+  signed exit/recovery intents and account-private encrypted state checkpoints.
+  Relay authenticated changes through peers and reachable participant nodes.
+- Recover a missing local group from its own checkpoint without replacing local
+  history. An old account without such a checkpoint gets an owner-signed recovery
+  offer and must accept it; permanently lost keys cannot be reconstructed.
+- Detect divergent MLS state, establish fresh owner-authorized sender keys and
+  preserve the local history. This does not claim plaintext merging of messages
+  encrypted exclusively for another cryptographic branch.
+- Fence restored sender state as receive-only until fresh keys exist; old owner
+  devices stay receive-only instead of reusing copied sender keys. Compatibility
+  gates require new clients before owner epoch rotation.
+- Keep signed leave intents valid across unrelated epochs, reject old exits after
+  explicit re-admission, preserve local deletion tombstones, and retain signed
+  settings notices across later snapshots (48 recent events in state replay;
+  the local event timeline is retained).
+- Exchange verified full-file receipts across the complete history and node
+  terminal metadata. Finish partial uploads after all original recipients save;
+  do not infer file completion from card/read ACKs. Coordinate P2P/node downloads
+  so the same client does not fetch the same file concurrently by both routes.
+- Personal/group header actions now share one anchored right-hand block with
+  compact rows at narrow pane widths. Chromium/WebKit checks cover
+  320/375/390/480/768 px, notification menus, preserved touch targets, system
+  rename notices and receive-only recovery layout.
+- Recovery metadata uses a separate bounded quota, displayed in the node queue.
+  Payload deadlines and independent per-node copies remain unchanged. Current
+  state checkpoints have no time expiry; revoking their custodian removes them.
+- Local full app/server suite: 252 files, 1669 passed / one skipped. Default
+  unrestricted local parallelism exposed timing-sensitive legacy checks; the
+  complete rerun with two workers passed. Local canonical Windows node suite:
+  103 passed / 22 platform skips; types/core/translations passed. Real signed HTTP
+  recovery with every other member offline, two-node receipt reconciliation,
+  interrupted upload/restart and fresh-key branch repair are covered. Native
+  Canonical node PR #20 Windows/Linux/macOS CI passed. Final app artifacts and
+  physical acceptance remain separate gates. Node #20 still requires manual
+  review/merge; the current website has not been changed.
 
-This is the active checklist. The sections below retain the stage history and
-earlier evidence. Implemented does not mean physically accepted on every device.
-0.5.42 is deployed on automesh.online, with node runtime 0.4.23. PR #55, release
-run 46893335608 and deployment run 46894279598 succeeded. Independent verification
-matched the release attestation and 174 immutable client asset hashes.
+### Added in 0.5.43; retain in regression coverage
 
-### Implemented and released; retain in regression coverage
+- P2P-first delivery for online peers; immediate single-copy node storage for
+  offline recipients. Preserve the signed send-time audience; independently
+  signed full-copy receipts exclude verified P2P recipients from node delivery.
+- Node 0.4.24 queues signed group wakes after complete message/file commit,
+  rechecks pending receipts on retry and survives sender closure. Client fallback
+  follows full-storage rules. Legacy attempt notifications upgrade to the ready
+  phase; cancellation covers both phases and asynchronous completion is fenced.
+- Removed permanent header refresh; retained failed-initial-key recovery.
+- Current owner can change title/group photo; signed participant photos propagate
+  through authenticated members, including noncontacts. Personal avatar state
+  takes precedence over group fallback. Settings/photos persist locally; this
+  does not add node-archived settings or membership operations.
+- Group composer reuses the personal voice recorder, preview, cancellation and
+  confirmed send. One shared personal/group attachments browser covers photos,
+  video, audio, stickers, files and links with navigation to the original message.
+- Final Linux app/server CI: 250 files, 1653 passed, two platform skips. Node local
+  Windows suite: 97 passed, 22 platform skips; canonical PR Windows/Linux/macOS
+  checks passed. Type checks, translations, audits, source provenance,
+  production/PWA/package checks and 320/390 px browser fixtures passed.
+- Node publication builds/attestations passed; its final workflow metadata step
+  failed because the versioned release notes were missing. The same three
+  archives were independently reverified and published without overwrite;
+  the public release body discloses this. Include versioned release notes in
+  both repositories before future publication workflows.
+
+### Previously released features; retain in regression coverage
 
 - History beyond 128 messages, loading older entries, drafts with replies and
   mentions, restoration after reload. Causal message ordering records what the
@@ -72,38 +114,33 @@ matched the release attestation and 174 immutable client asset hashes.
 - Local chat-list pin/unpin and deletion for personal/group/LoRa/AI chats;
   group deletion includes leave and local cleanup.
 
-### Next coherent packages, in priority order
+### Remaining coherent acceptance work, in priority order
 
 1. **Delivery and notification acceptance.** Exercise several files with the
    sender offline, home/server nodes independently and together, partial upload,
-   restart, retry/stop, quotas and expiry. Exercise group push on physical iPhone
-   and iPad: foreground/background/closed app, all/mentions/mute, removed members,
-   repeated events and history replay. Fix any reproduction before closing this
-   package. Add authenticated group wake notifications after durable node commit,
-   with recipient authorization, deduplication and no plaintext message data.
-   This remains an implementation gap: current sender-side wakes are not atomic
-   notifications after a relayed node commit.
-2. **Participants and group settings.** Add synchronized title editing and group
-   avatar; add authenticated participant avatar propagation through groups (the
-   current group profile protocol carries nickname/revision, not photo data).
-   Recheck existing nickname display and account-card actions for non-contacts.
-   Verify admission/exclusion/leave/owner succession during offline operation,
-   missed membership changes and long absences. These existing mechanisms are
-   not a request to rewrite them; close missing behavior and verification gaps.
-3. **Media parity.** Connect the existing voice recorder to the group composer,
-   including preview/cancel/send/retry and player behavior. Add a group-wide
-   attachments browser with photos/video/audio/files/links using existing chat
-   components. Individual media viewing/navigation already exists; do not rebuild
-   it. Audit remaining menus, attachment actions and mobile keyboard/Back behavior
-   against personal chats and reuse the exact components where applicable.
-4. **Combined acceptance and polish.** Validate unread counts/mention badges,
+   restart, retry/stop, quotas and expiry. Exercise real iPhone/iPad push in
+   foreground/background/closed app, all/mentions/mute, removed members, repeated
+   events and history replay. Autonomous full-storage wakes are implemented;
+   physical device/network acceptance remains open. Installed home nodes need
+   an explicit 0.4.24 update to gain the new autonomous behavior.
+2. **Participants and group continuity.** Verify title/photos/nicknames and
+   noncontact account actions across physical devices. Verify offline admission,
+   exclusion, leave, owner succession and long absences, including the bounded
+   24-change replay window. Node-archived controls and private recovery are
+   implemented in prepared 0.5.44 / node 0.4.25; verify long absence, mixed old
+   clients, explicit re-admission and loss of local history on physical devices.
+3. **Media and interface parity acceptance.** Exercise actual iPhone/iPad
+   microphone permissions, recording/preview/cancel/send/retry, player behavior,
+   tall media, the shared inventory, mobile keyboard/Back and focus/network
+   changes against personal chats. Automated Chromium fake-device tests are
+   complete; these physical cases remain open.
+4. **Combined regression acceptance.** Validate unread/mention counts,
    first-unread navigation, long-history search, pins/edited/replied/forwarded
-   targets, backup/restore and group isolation. Cover iPhone/iPad/Android/PC,
-   narrow layouts, tall media, scroll anchoring, focus/background and network
-   changes. Do not equate unit or Chromium fixtures with physical acceptance.
+   targets, backup/restore and group isolation on iPhone/iPad/Android/PC. Preserve
+   scroll position and all earlier unfinished cases below. Fix reproducible
+   failures before closing an acceptance item.
 
-Every package must preserve prior incomplete items and include its related tests.
-User additions extend the package; they never silently replace the checklist.
+User additions extend the package; they never replace unfinished checklist items.
 
 ### Deliberately outside the current authorized implementation
 
@@ -115,7 +152,7 @@ User additions extend the package; they never silently replace the checklist.
   post. A 128-item sync page is not a history-retention limit. Long-absence
   membership recovery must account for the bounded 24-change replay window.
 
-### Evidence and remaining physical checks
+### Earlier 0.5.42 evidence (historical)
 
 0.5.42 local app/server tests: 249 files, 1646 passed/one Windows skip. Linux CI:
 1645 passed/two conditional skips. Node tests: Windows 94 passed/22 platform skips;
