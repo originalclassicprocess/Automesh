@@ -1,3 +1,5 @@
+import {parseSettingsNotice,type GroupSettingsNotice} from './appearance';
+import {parseGroupArchive,type GroupArchive} from './recovery';
 import { notificationRoute, type NotificationRoute } from '$lib/notifications/state';
 import { isValidAccountId } from '$lib/addressing/bech32m.js';
 import { FILE_CHUNK_BYTES } from '$lib/chat/file-transfer';
@@ -60,7 +62,7 @@ export function parseGroupProfile(value: unknown): GroupProfile | null {
 
 type ChangeRef = { group: string; epoch: number; change: string };
 export type GroupOffer = ChangeRef & { type: 'group-offer'; title: string; owner: string; target: string; members: string[]; proof: GroupProof };
-export type GroupPlan = ChangeRef & { type: 'group-plan'; owner: string; target: string; nextOwner: string; members: string[]; key?: string; proof: GroupProof };
+export type GroupPlan = ChangeRef & { type: 'group-plan'; owner: string; target: string; nextOwner: string; members: string[]; key?: string; rotate?:true; proof: GroupProof };
 export type GroupCommit = ChangeRef & { type: 'group-commit'; packet: string; welcome?: string; proof: GroupProof };
 export type GroupReady = ChangeRef & { type: 'group-ready'; by: string; proof: GroupProof };
 export type GroupLeave = { type: 'group-leave'; group: string; epoch: number; by: string; proof: GroupProof };
@@ -77,6 +79,8 @@ export type GroupFileFrame = FileRef & (
 );
 
 export type GroupFrame =
+  | {type:'settings-notice';group:string;value:GroupSettingsNotice}
+  | {type:'state-archive';group:string;value:GroupArchive}
   | {type:'appearance';group:string;value:GroupAppearance}
   | {type:'notification-route';group:string;epoch:number;by:string;route:NotificationRoute;proof:GroupProof}
   | MembershipFrame
@@ -90,7 +94,7 @@ export type GroupFrame =
   | { type: 'receipts'; group: string; receipts: GroupReceipt[] }
   | {type:'saved-receipts';group:string;receipts:GroupSavedReceipt[]}
   | { type: 'sync'; group: string; known: string[]; seen?: number[]; hasWelcome?: boolean; epoch?: number; requestEpoch?: boolean; profiles?: GroupProfile[]; actionKnown?: string;
-      appearanceKnown?:Record<string,string>; paged?: true; inventory?: { id:string; part:number; last:boolean } };
+      context?:string; appearanceKnown?:Record<string,string>; paged?: true; inventory?: { id:string; part:number; last:boolean } };
 
 // The adapter supplies authenticated Mesh IDs. It owns discovery, framing,
 // reconnection and any fragmentation required by its transport.
@@ -104,6 +108,8 @@ export function parseGroupFrame(value: unknown): GroupFrame | null {
   const frame = value as Record<string, unknown>;
   if (!uuid(frame.group)) return null;
   const group = frame.group;
+  if(frame.type==='settings-notice'){const value=parseSettingsNotice(frame.value);return value&&value.body.group===group?{type:'settings-notice',group,value}:null;}
+  if(frame.type==='state-archive'){const value=parseGroupArchive(frame.value);return value&&value.body.group===group&&(value.body.kind==='controls'||value.body.kind==='changes'||value.body.kind==='repair'||value.body.kind==='leave'||value.body.kind==='roster')?{type:'state-archive',group,value}:null;}
   if(frame.type==='appearance'){const value=parseGroupAppearance(frame.value);return value?{type:'appearance',group,value}:null;}
   if (typeof frame.type === 'string' && frame.type.startsWith('group-')) return parseMembershipFrame(frame, group);
   switch (frame.type) {
@@ -158,7 +164,7 @@ export function parseGroupFrame(value: unknown): GroupFrame | null {
       if (inventory !== undefined && (frame.paged !== true || !inventory || !uuid(inventory.id) ||
           !Number.isInteger(inventory.part) || inventory.part < 0 || inventory.part > 65535 ||
           typeof inventory.last !== 'boolean' || actionKnown === undefined)) return null;
-      return { type:'sync', group, known:frame.known, seen, hasWelcome:frame.hasWelcome, epoch:groupEpoch(frame.epoch) ? frame.epoch : undefined,
+      return { type:'sync', group, known:frame.known, seen, ...(digest(frame.context)?{context:frame.context}:{}), hasWelcome:frame.hasWelcome, epoch:groupEpoch(frame.epoch) ? frame.epoch : undefined,
         ...(frame.appearanceKnown&&typeof frame.appearanceKnown==='object'&&!Array.isArray(frame.appearanceKnown)&&Object.keys(frame.appearanceKnown).length<=11&&
           Object.entries(frame.appearanceKnown).every(([key,v])=>(key==='settings'||account(key))&&typeof v==='string'&&v.length===88)?{appearanceKnown:frame.appearanceKnown as Record<string,string>}:{}),
         requestEpoch:frame.requestEpoch === true, ...(profiles?.length ? { profiles } : {}), ...(actionKnown !== undefined ? { actionKnown } : {}),
@@ -190,9 +196,9 @@ function parseMembershipFrame(frame: Record<string, unknown>, group: string): Me
     case 'group-plan':
       return account(frame.owner) && account(frame.target) && account(frame.nextOwner) &&
         groupMembers(frame.members) && frame.members.includes(frame.nextOwner) &&
-        (frame.key === undefined || encodedMls(frame.key))
+        (frame.key === undefined || encodedMls(frame.key)) && (frame.rotate===undefined||frame.rotate===true&&frame.key===undefined&&frame.target===frame.owner&&frame.nextOwner===frame.owner)
         ? { ...ref, type:frame.type, owner:frame.owner, target:frame.target, nextOwner:frame.nextOwner,
-          members:frame.members, key:frame.key, proof } : null;
+          members:frame.members, key:frame.key, ...(frame.rotate===true?{rotate:true as const}:{}), proof } : null;
     case 'group-commit':
       return encodedMls(frame.packet) && (frame.welcome === undefined || encodedMls(frame.welcome)) &&
         frame.packet.length + (frame.welcome?.length ?? 0) <= GROUP_PACKET_BYTES - 1024

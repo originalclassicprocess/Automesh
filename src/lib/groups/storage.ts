@@ -1,4 +1,6 @@
+import {parseGroupArchive,retainArchives,type GroupArchive} from './recovery';
 import { restoreMembershipEvents, type MembershipEvent } from './membership-events';
+import {parseSettingsNotice,type GroupSettingsNotice} from './appearance';
 import { restoreAppearance, type GroupAppearance } from './appearance';
 import { validGroupSavedReceipt, type GroupSavedReceipt } from './protocol';
 import { isValidAccountId } from '$lib/addressing/bech32m.js';
@@ -35,6 +37,15 @@ export type GroupEntry = GroupPost & { hash: string; packet: string; audience?: 
 export type GroupRoom = {
   id: string; title: string; owner: string; members: string[];
   draft?: GroupKeyDraft; keys: Record<string, string>; welcome?: string; mls?: string; entries: GroupEntry[]; actions?: GroupEntry[];
+  recoveryOffer?:GroupArchive;
+  recoveryTarget?:number;
+  receiveOnly?:true;
+  restorePending?:true;
+  stateCapable?:Record<string,true>;
+  repair?:{request:GroupArchive;draft:GroupKeyDraft};
+  repairing?:GroupArchive;
+  pastStates?:{mls:string;epoch:number;members:string[];until?:number}[];
+  recovery?:{archives:GroupArchive[];revision:number;backupToken?:string;applied?:string[]};
   activityAt?: number;
   nodeSequence?:number;
   composerDraft?: GroupComposerDraft;
@@ -44,11 +55,14 @@ export type GroupRoom = {
   leaves?: GroupLeave[];
   offer?: GroupOffer;
   plan?: GroupPlan;
+  memberSince?:Record<string,number>;
+  repairingSince?:number;
   memberEpochs?: Record<string, number>;
   profiles?: Record<string, GroupProfile>;
   appearance?:GroupAppearance[];
   changes?: GroupChange[];
   membershipEvents?:MembershipEvent[];
+  settingsNotices?:GroupSettingsNotice[];
   welcomeProof?: GroupProof;
 };
 export type GroupRooms = GroupRoom[];
@@ -229,10 +243,23 @@ export function restoreGroups(value: unknown): GroupRooms {
     const changes = Array.isArray(raw.changes) ? raw.changes.slice(-GROUP_CHANGE_HISTORY).flatMap((value: GroupChange) => {
       const plan = storedFrame(value?.plan, 'group-plan', raw.id), commit = storedFrame(value?.commit, 'group-commit', raw.id);
       return plan && commit && plan.change === commit.change && plan.epoch === commit.epoch && groupMembers(value.previous)
-        ? [{ plan, commit, previous:value.previous, ...(!plan.key && storedFrame(value.leave,'group-leave',raw.id)?.epoch === plan.epoch && storedFrame(value.leave,'group-leave',raw.id)?.by === plan.target ? {leave:storedFrame(value.leave,'group-leave',raw.id)} : {}) }] : [];
+        ? [{ plan, commit, previous:value.previous, ...(!plan.key && (storedFrame(value.leave,'group-leave',raw.id)?.epoch??Infinity) <= plan.epoch && storedFrame(value.leave,'group-leave',raw.id)?.by === plan.target ? {leave:storedFrame(value.leave,'group-leave',raw.id)} : {}) }] : [];
     }) : undefined;
+    const repairRequest=parseGroupArchive(raw.repair?.request),repairDraft=raw.repair?.draft;
+    const repairing=parseGroupArchive(raw.repairing);
     const room: GroupRoom = { id:raw.id, title:raw.title, owner:raw.owner, members, keys, entries,
-      epoch, memberEpochs, ...(Object.keys(profiles).length ? { profiles } : {}),
+      epoch, memberEpochs,
+      memberSince:Object.fromEntries(members.map(peer=>[peer,groupEpoch(raw.memberSince?.[peer])&&raw.memberSince[peer]<=(epoch??1)?raw.memberSince[peer]:
+        (changes??[]).findLast((change:GroupChange)=>!!change.plan.key&&change.plan.target===peer)?.plan.epoch!+1||((epoch??1)===1||changes?.[0]?.plan.epoch===1?1:epoch??1)])),
+      ...(groupEpoch(raw.repairingSince)?{repairingSince:raw.repairingSince}:{}),
+      ...(parseGroupArchive(raw.recoveryOffer)?.body.kind==='roster'?{recoveryOffer:parseGroupArchive(raw.recoveryOffer)}:{}),
+      ...(groupEpoch(raw.recoveryTarget)?{recoveryTarget:raw.recoveryTarget}:{}),
+      ...(raw.receiveOnly===true?{receiveOnly:true as const}:{}),...(raw.restorePending===true?{restorePending:true as const}:{}),
+      ...(raw.stateCapable&&typeof raw.stateCapable==='object'?{stateCapable:Object.fromEntries(members.flatMap(peer=>raw.stateCapable[peer]===true?[[peer,true as const]]:[]))}:{}),
+      ...(repairRequest?.body.kind==='repair'&&repairRequest.body.repair?.type==='request'&&repairDraft&&encodedMls(repairDraft.packet)&&
+        repairRequest.body.repair.packet===repairDraft.packet&&[repairDraft.init,repairDraft.leaf,repairDraft.signature].every(value=>encodedMls(value,256))?{repair:{request:repairRequest,draft:repairDraft}}:{}),
+      ...(repairing?.body.kind==='repair'&&repairing.body.repair?.type==='request'?{repairing}:{}),
+      ...(Array.isArray(raw.pastStates)?{pastStates:raw.pastStates.slice(-GROUP_CHANGE_HISTORY).flatMap((state:unknown)=>{const a=state as {mls:string;epoch:number;members:string[];until?:number};return encodedMls(a?.mls,1048576)&&groupEpoch(a.epoch)&&groupMembers(a.members)&&(a.until===undefined||groupTimestamp(a.until)&&a.until<=Date.now()+7*86400000)?[a]:[];})}:{}), ...(Object.keys(profiles).length ? { profiles } : {}),
       ...(groupComposerDraft(raw.composerDraft) ? { composerDraft:groupComposerDraft(raw.composerDraft) } : {}),
       departed:typeof raw.departed === 'string' && isValidAccountId(raw.departed) ? raw.departed : undefined,
       leaving:storedFrame(raw.leaving, 'group-leave', raw.id),
@@ -241,6 +268,11 @@ export function restoreGroups(value: unknown): GroupRooms {
         return frame && members.includes(frame.by) ? [frame] : [];
       }) : undefined,
       offer:storedFrame(raw.offer, 'group-offer', raw.id),
+      ...(raw.recovery&&Number.isSafeInteger(raw.recovery.revision)&&raw.recovery.revision>0?{recovery:{revision:raw.recovery.revision,
+        archives:retainArchives((Array.isArray(raw.recovery.archives)?raw.recovery.archives:[]).slice(-321).flatMap((value:unknown)=>{const a=parseGroupArchive(value);return a&&a.body.group===raw.id?[a]:[];})),
+        ...(typeof raw.recovery.backupToken==='string'&&digest(raw.recovery.backupToken)?{backupToken:raw.recovery.backupToken}:{}),
+        applied:(Array.isArray(raw.recovery.applied)?raw.recovery.applied:[]).filter((value:unknown)=>typeof value==='string'&&/^[a-f0-9]{128}$/.test(value)).slice(-321)}}:{}),
+      settingsNotices:Array.isArray(raw.settingsNotices)?raw.settingsNotices.slice(-48).flatMap((value:unknown)=>{const a=parseSettingsNotice(value);return a&&a.body.group===raw.id?[a]:[];}):undefined,
       plan, changes, appearance:restoreAppearance(raw.appearance,members), membershipEvents:restoreMembershipEvents(raw.membershipEvents),
       ...(Number.isSafeInteger(raw.activityAt) && raw.activityAt > 0 ? { activityAt:raw.activityAt } : {}),
       ...(Number.isSafeInteger(raw.nodeSequence)&&raw.nodeSequence>=0?{nodeSequence:raw.nodeSequence}:{}),

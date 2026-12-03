@@ -5453,7 +5453,8 @@ async function initializeChat() {
     groupDeliveryPhases = phases;
   }
   const groups = new GroupController({
-    self:groupAccount, identity:groupIdentity, active:groupActive,
+    self:groupAccount,
+    recoveryKey:()=>chatStoreKey, identity:groupIdentity, active:groupActive,
     contact:peer => sessionChats.byPeer[peer]?.contact === 'accepted',
     allowed:peer => sessionChats.byPeer[peer]?.contact !== 'blocked',
     notificationRoute:(peer,route)=>acceptNotificationRoute(peer,route),
@@ -5648,9 +5649,10 @@ async function initializeChat() {
     nextChat.onOfflineBundle((peer, value) => worker.accept(peer, value));
     const courier = new CourierController({ address, identity, lanOnly: () => networkSettings.internetEnabled === false,
       groups:{
+        recovery:{prepare:()=>groups.prepareRecovery(),records:()=>groups.recoveryRecords(),receive:value=>groups.receiveRecovery(value),replay:()=>groups.replayRecovery()},
         shared:{posts:includeStopped=>groups.sharedNodePosts(includeStopped),eligible:ref=>groups.canStoreShared(ref),
           receive:(peer,job,node)=>groups.receiveSharedNode(peer,job,node),
-          record:(ref,statuses,storage)=>groups.recordSharedNodeState(ref,statuses,storage),
+          record:(ref,statuses,storage,proofs)=>groups.recordSharedNodeState(ref,statuses,storage,proofs),
           activity:(ref,active)=>setGroupWork('shared:'+ref.hash,groupFileStorageId(ref.group,ref.hash),active?'sending':undefined),
           progress:(ref,bytes)=>updateGroupProgress(ref.group,ref.hash,bytes,true),
           canceling:(ref,active)=>setGroupWork('cancel:'+ref.hash,groupFileStorageId(ref.group,ref.hash),active?'canceling':undefined)},
@@ -5659,6 +5661,7 @@ async function initializeChat() {
         searching:(post, active) => setGroupWork('reserve:' + post.id, groupFileStorageId(post.group, post.hash), active ? 'searching' : undefined),
         status:(ref, peer, value) => groups.recordNodeStatus(ref, peer, value), receive:(peer, frame, node) => groups.receiveNodePost(peer, frame, node),
         files:{
+          claim:ref=>groups.claimFileDownload(ref),
           progress:(ref,bytes,uploading)=>updateGroupProgress(ref.group,ref.hash,bytes,uploading),
           load:ref => groups.readFile(ref.group, ref.hash),
           receive:(peer, frame, node, offer) => groups.receiveNodeFile(peer, frame, node, offer),
@@ -7680,8 +7683,10 @@ async function changePassword(): Promise<void> {
         {:else}
         <button class="peer-heading" onclick={() => activeConversation.peerAddress === address ? changeAccountView('own') : openPeerCard(activeConversation.peerAddress)} title={$i18n.text("Открыть карточку")}>
           <Avatar accountId={activeConversation.peerAddress} photo={contactPhoto(activeConversation.peerAddress)} size={32} />
-          <span>{contactName(activeConversation.peerAddress)}<br /><small class="peer-status">{activeConversation.peerAddress === address ? $i18n.text("Только на этом устройстве") : activeConversation.connection === 'connected' ? $i18n.text("● На связи") : activeConversation.connection === 'connecting' ? $i18n.text("Подключаемся…") : $i18n.text("○ Нет прямой связи")}</small>{#if activeRadioNode}<RadioPresence heard={radioHeard[activeRadioNode]} now={keyBudgetNow} connected={radioConnection==='connected'}/>{/if}</span>
+          <span><strong>{contactName(activeConversation.peerAddress)}</strong><small class="peer-status">{activeConversation.peerAddress === address ? $i18n.text("Только на этом устройстве") : activeConversation.connection === 'connected' ? $i18n.text("● На связи") : activeConversation.connection === 'connecting' ? $i18n.text("Подключаемся…") : $i18n.text("○ Нет прямой связи")}</small>{#if activeRadioNode}<RadioPresence heard={radioHeard[activeRadioNode]} now={keyBudgetNow} connected={radioConnection==='connected'}/>{/if}</span>
         </button>
+        <div class="chat-heading-actions">
+        <div class="chat-heading-secondary">
         {#if isRoutineConnectionNotice(activeConversation.error)}
           <ConnectionNotice text={activeConversation.error} onRetry={() => void openDirectChat(activeConversation.peerAddress)} />
         {/if}
@@ -7694,9 +7699,13 @@ async function changePassword(): Promise<void> {
             disabled={callBusy || voiceBusy || navigationBusy() || activeConversation.connection !== 'connected'}
             aria-label={$i18n.text("Позвонить")} title={activeConversation.connection === 'connected' ? $i18n.text("Голосовой звонок") : $i18n.text("Для звонка собеседник должен быть на связи")}><ChatIcon name="phone" /></button>
         {/if}
+        </div>
+        <div class="chat-heading-primary">
         <button class="select-messages-button" type="button" onclick={toggleChatSearch} aria-label={$i18n.text("Поиск в чате")} title={$i18n.text("Поиск по тексту или дате")}><ChatIcon name="search" /></button>
         {#if activeMessages.some(message=>!message.localCall)}<button class="select-messages-button" type="button" onclick={() => { selecting = true; selectedMessages = []; }} disabled={actionBusy}
           aria-label={$i18n.text("Выбрать сообщения")} title={$i18n.text("Выбрать сообщения")}><ChatIcon name="select" /></button>{/if}
+        </div>
+        </div>
         {/if}
         </div>
         {#if chatSearchOpen}<ChatSearch messages={activeMessages} onJump={jumpToMessage} onClose={toggleChatSearch} />{/if}

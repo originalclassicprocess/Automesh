@@ -2,14 +2,15 @@ import assert from 'node:assert/strict';
 import {spawn} from 'node:child_process';
 import {once} from 'node:events';
 import {mkdir} from 'node:fs/promises';
-const {chromium}=await import(process.env.AUTOMESH_PLAYWRIGHT_MODULE||'playwright');
+const {chromium,webkit}=await import(process.env.AUTOMESH_PLAYWRIGHT_MODULE||'playwright');
 const origin='http://127.0.0.1:5240';await mkdir('.release',{recursive:true});
 const vite=spawn(process.execPath,['node_modules/vite/bin/vite.js','--host','127.0.0.1','--port','5240','--strictPort'],{windowsHide:true});
 vite.stderr.pipe(process.stderr);let browser;
 try{
   await Promise.race([once(vite.stdout,'data'),once(vite,'exit').then(()=>{throw Error('Vite exited');})]);
-  browser=await chromium.launch(process.env.AUTOMESH_CHROMIUM_EXECUTABLE?{executablePath:process.env.AUTOMESH_CHROMIUM_EXECUTABLE}:{});
-  for(const width of [320,390]){
+  for(const engine of [chromium,webkit]){
+  browser=await engine.launch(engine===chromium&&process.env.AUTOMESH_CHROMIUM_EXECUTABLE?{executablePath:process.env.AUTOMESH_CHROMIUM_EXECUTABLE}:{});
+  for(const width of engine===chromium?[320,390]:[375]){
     const context=await browser.newContext({locale:'ru-RU',viewport:{width,height:900},isMobile:true,hasTouch:true});
     await context.routeWebSocket('**/*',socket=>socket.close());
     await context.route('**/*',route=>new URL(route.request().url()).origin===origin?route.continue():route.abort());
@@ -45,16 +46,17 @@ try{
       const bytes=new Uint8Array(await(await new Promise(resolve=>canvas.toBlob(resolve))).arrayBuffer());
       const file=await controllers[0].send(group,'Архив-для-удаления.png',undefined,{bytes,name:'Архив-для-удаления.png',mime:'image/png'});
       await wait(()=>states.every(([room])=>room.entries.length>=2));direct=false;await Promise.all(controllers.map(c=>c.settled()));
+      await controllers[0].updateSettings(group,'Пакет действий — новое название','');
       const room=states[0][0];room.entries=room.entries.map(entry=>entry.id===text?{...entry,receivedBy:[accounts[1].accountId],receipts:entry.receipts?.filter(r=>r.by===accounts[1].accountId)}:
         {...entry,fileReceivedBy:[],nodeFileStatus:Object.fromEntries(accounts.slice(1).map(a=>[a.accountId,'canceled']))});
       const account=accounts[0];await saveVault(new TextEncoder().encode(phrases[0]),password,createIdentityMetadata(),true);
       await saveLocalSessionData(await deriveChatStoreKey(account.identitySeed,account.accountId),account.accountId,{
         selfNickname:'Контроль',autoLockMinutes:0,autoReceiveFilesEnabled:false,readReceiptsEnabled:false,peerReadPreferences:{},declaredNames:{},peerPublicKeys:{},
         aliases:Object.fromEntries(accounts.slice(1).map((a,i)=>[a.accountId,'Участник '+(i+1)])),
-        chats:{order:accounts.slice(1).map(a=>a.accountId),byPeer:Object.fromEntries(accounts.slice(1).map(a=>[a.accountId,{messages:[],contact:'accepted'}]))},experimentalGroups:states[0],
+        chats:{order:accounts.slice(1).map(a=>a.accountId),byPeer:Object.fromEntries(accounts.slice(1).map(a=>[a.accountId,{messages:[{id:crypto.randomUUID(),from:a.accountId,text:'Локальный пример для проверки шапки',timestamp:Date.now(),direction:'incoming',readState:'skipped'}],contact:'accepted'}]))},experimentalGroups:states[0],
       },files[0]);
       controllers.forEach(c=>c.close());accounts.forEach(a=>{a.identitySeed.fill(0);a.provider.dispose();});
-      return {text,file,hash:room.entries.find(e=>e.id===file).hash,group};
+      return {text,file,hash:room.entries.find(e=>e.id===file).hash,group,peer:accounts[1].accountId};
     },password);
     async function login(){await page.reload();await page.getByLabel('Пароль',{exact:true}).fill(password);await page.getByRole('button',{name:'Войти',exact:true}).click();}
     async function open(){await page.getByRole('navigation',{name:'Все чаты'}).getByRole('button',{name:/^Пакет действий/}).click();}
@@ -117,8 +119,47 @@ try{
     await already.getByText(/Уже получили 2\/2/).waitFor();assert.match(await already.innerText(),/Все получатели уже сохранили/);
     await already.getByRole('button',{name:'Остановить передачу',exact:true}).click();await already.waitFor({state:'detached'});
     await row(expected.text).locator('.delivery-status').filter({hasText:'Получено всеми'}).waitFor();
+    await log.getByText('переименовал(а) группу в',{exact:false}).waitFor();
+    // Display-only fixture: recovered sender state remains readable while
+    // awaiting fresh keys. The actual crypto recovery is tested separately.
+    await page.reload();await page.evaluate(async()=>{
+      const {accountFromMnemonic}=await import('/src/lib/application/account.ts');
+      const {deriveChatStoreKey,loadLocalChatData,saveLocalChatData}=await import('/src/lib/chat/local-store.ts');
+      const a=await accountFromMnemonic('abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about');
+      const key=await deriveChatStoreKey(a.identitySeed,a.accountId),data=await loadLocalChatData(key,a.accountId);
+      data.experimentalGroups[0].receiveOnly=true;data.experimentalGroups[0].restorePending=true;
+      await saveLocalChatData(key,a.accountId,data);a.identitySeed.fill(0);a.provider.dispose();
+    });await login();await open();
+    await page.getByRole('status').filter({hasText:'Восстанавливаем безопасное подключение'}).waitFor();
+    assert.ok((await log.boundingBox()).height>200,'recovery status must not cover the conversation');
+    assert.equal(await page.getByRole('button',{name:'Отправить сообщение',exact:true}).isEnabled(),false);
     assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth+1));assert.deepEqual(errors,[]);
-    await page.screenshot({path:`.release/0540-controls-${width}.png`});await context.close();
-    console.log(`Chromium ${width}: actual group menu, received-copy warning, stop/retry, new terminal object, local file deletion, bulk stop, reload persistence, no overflow/errors.`);
+    async function checkHeading(kind){
+      for(const size of [320,375,390,480,768]){
+        await page.setViewportSize({width:size,height:900});await page.waitForTimeout(100);
+        const heading=page.locator('.chat-heading'),primary=heading.locator('.chat-heading-primary');
+        const h=await heading.boundingBox(),p=await primary.boundingBox(),identity=await heading.locator('.peer-heading').boundingBox();
+        assert.ok(p.x>=h.x+h.width-100,`${kind} ${size}: search/selection must stay on the right`);
+        assert.ok(p.x+p.width<=h.x+h.width+1,`${kind} ${size}: actions must fit`);
+        assert.ok(identity.width>=70,`${kind} ${size}: keep room for the name`);
+        for(const button of await primary.getByRole('button').all()){
+          const box=await button.boundingBox();assert.ok(box.width>=43&&box.height>=43,'retain touch targets');
+        }
+        assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth+1));
+        const mute=heading.locator('.chat-notifications summary');await mute.click();
+        const menu=await heading.locator('.chat-notifications .options').boundingBox();
+        assert.ok(menu.x>=-1&&menu.x+menu.width<=size+1,`${kind} ${size}: notification menu must fit`);await mute.click();
+        if(size===375)await page.screenshot({path:`.release/0544-heading-${kind}-${engine.name()}-${size}.png`});
+      }
+      await page.setViewportSize({width,height:900});
+    }
+    await checkHeading('group');
+    await page.screenshot({path:`.release/0540-controls-${engine.name()}-${width}.png`});
+    await page.getByRole('button',{name:'Все чаты',exact:true}).click();
+    await page.getByRole('navigation',{name:'Все чаты'}).getByTitle(expected.peer,{exact:true}).click();
+    await checkHeading('personal');assert.deepEqual(errors,[]);await context.close();
+    console.log(`${engine.name()} ${width}: group/personal header actions aligned on 320/375/390/480/768, signed rename notice, receive-only recovery layout, actual group menu, received-copy warning, stop/retry, new terminal object, local file deletion, bulk stop, reload persistence, no overflow/errors.`);
+  }
+  await browser.close();browser=undefined;
   }
 }finally{await browser?.close();vite.kill();}

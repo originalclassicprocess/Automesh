@@ -1,3 +1,4 @@
+import {mlsExporter} from 'ts-mls/keySchedule.js';
 import { p256 } from '@noble/curves/nist.js';
 import {
   bytesToBase64, createApplicationMessage, createCommit, createGroup, decodeGroupState, decodeMlsMessage,
@@ -146,7 +147,7 @@ function membershipProof(frame: UnsignedMembership) {
     case 'group-leave': return encode([...head, frame.by]);
     case 'group-ready': return encode([...head, frame.change, frame.by]);
     case 'group-offer': return encode([...head, frame.change, frame.owner, frame.target, frame.title, frame.members]);
-    case 'group-plan': return encode([...head, frame.change, frame.owner, frame.target, frame.nextOwner, frame.members, frame.key ?? null]);
+    case 'group-plan': return encode([...(frame.rotate?['Automesh group rotation v1',frame.type,frame.group,frame.epoch]:head), frame.change, frame.owner, frame.target, frame.nextOwner, frame.members, frame.key ?? null]);
     case 'group-commit': return encode([...head, frame.change, frame.packet, frame.welcome ?? null]);
   }
 }
@@ -269,11 +270,11 @@ export async function createGroupChange(room: GroupRoom, plan: GroupPlan) {
   const allowed = [...new Set([...room.members, ...plan.members])];
   const state = { ...loadState(room), clientConfig:config({ ...room, members:allowed }) };
   const cipherSuite = await cryptoSuite();
-  const proposal: Proposal = plan.key
+  const proposal: Proposal | undefined = plan.rotate ? undefined : plan.key
     ? { proposalType:'add', add:{ keyPackage:readPackage(plan.key) } }
     : { proposalType:'remove', remove:{ removed:leafIndex(state, plan.target) } };
   const result = await createCommit({ state, cipherSuite }, {
-    extraProposals:[proposal], ratchetTreeExtension:true, wireAsPublicMessage:true, authenticatedData:text.encode(plan.change),
+    extraProposals:proposal?[proposal]:[], ratchetTreeExtension:true, wireAsPublicMessage:true, authenticatedData:text.encode(plan.change),
   });
   try {
     roster({ ...room, members:plan.members, epoch:plan.epoch + 1 }, result.newState);
@@ -297,6 +298,7 @@ export async function applyGroupChange(room: GroupRoom, plan: GroupPlan, commit:
   const allowed = [...new Set([...room.members, ...plan.members])];
   const result = await processPublicMessage({ ...state, clientConfig:config({ ...room, members:allowed }) },
     message, emptyPskIndex, await cryptoSuite(), action => {
+      if(plan.rotate)return action.kind==='commit'&&action.proposals.length===0&&!!content.commit.path?'accept':'reject';
       const proposal = action.kind === 'commit' && action.proposals.length === 1 ? action.proposals[0].proposal : undefined;
       if (!proposal) return 'reject';
       if (plan.key) return proposal.proposalType === 'add' &&
@@ -421,4 +423,20 @@ export async function signGroupNotification(group:string,epoch:number,by:string,
 }
 export function verifyGroupNotification(frame:Extract<import('./protocol').GroupFrame,{type:'notification-route'}>){
   return verify(frame.by,frame.proof.publicKey,frame.proof.signature,encode(['Automesh group notification route v1',frame.group,frame.epoch,frame.by,frame.route]));
+}
+
+// A domain-separated MLS exporter key is shared only by this epoch's members.
+// Exporting this key does not advance application-message ratchets.
+export async function groupRecoveryKey(room:GroupRoom):Promise<CryptoKey>{
+  const state=loadState(room);roster(room,state);
+  const secret=await mlsExporter(state.keySchedule.exporterSecret,'Automesh group recovery v1',
+    text.encode(JSON.stringify([room.id,epochOf(room),room.members])),32,await cryptoSuite());
+  try{return await crypto.subtle.importKey('raw',secret as Uint8Array<ArrayBuffer>,'AES-GCM',false,['encrypt','decrypt']);}
+  finally{secret.fill(0);}
+}
+
+export async function groupContextFingerprint(room:GroupRoom):Promise<string>{
+  const state=loadState(room);roster(room,state);
+  return bytesToHex(new Uint8Array(await crypto.subtle.digest('SHA-256',text.encode(JSON.stringify([
+    room.id,epochOf(room),bytesToBase64(state.groupContext.treeHash),bytesToBase64(state.groupContext.confirmedTranscriptHash)])))));
 }

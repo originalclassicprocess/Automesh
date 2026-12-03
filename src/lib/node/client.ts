@@ -21,10 +21,10 @@ export function requireNodeNetwork(url: string, lanOnly = false): void {
   if (lanOnly && !isLocalHost(new URL(homeNodeUrl(url)).hostname)) throw new Error('internet_disabled');
 }
 const hex = (bytes: Uint8Array) => [...bytes].map(byte => byte.toString(16).padStart(2, '0')).join('');
-const paths = new Set(['/node/pair','/node/join','/mailbox/put','/mailbox/list','/mailbox/receipts','/mailbox/ack','/mailbox/grant','/mailbox/revoke','/mailbox/status',
+const paths = new Set(['/group-state/list','/group-state/put','/node/pair','/node/join','/mailbox/put','/mailbox/list','/mailbox/receipts','/mailbox/ack','/mailbox/grant','/mailbox/revoke','/mailbox/status',
   '/devices/publish','/devices/policy','/devices/keys','/devices/allocate','/devices/put','/devices/list','/devices/ack','/devices/receipts','/devices/grant',
   ...GROUP_QUEUE_PATHS,...COURIER_PREKEY_PATHS,...RECIPIENT_INBOX_PATHS,'/outbox/put','/outbox/status','/outbox/list','/outbox/receipts','/outbox/outcomes','/outbox/cancel','/outbox/route','/outbox/file/start','/outbox/file/part','/outbox/file/cancel','/inbox/list','/inbox/ack','/inbox/file/parts','/admin/connect/approve']);
-const publicErrors = new Set(['invalid_group_batch','invalid_group_seal','group_queue_denied','group_queue_conflict','invalid_recipient_grant','unauthorized','not_owner','not_member','sender_not_allowed','invalid_pair_code','already_paired','member_removal_pending',
+const publicErrors = new Set(['invalid_group_state','group_state_conflict','group_state_denied','invalid_group_batch','invalid_group_seal','group_queue_denied','group_queue_conflict','invalid_recipient_grant','unauthorized','not_owner','not_member','sender_not_allowed','invalid_pair_code','already_paired','member_removal_pending',
   'device_denied','device_capacity','device_policy_conflict','device_keys_unavailable','invalid_device_signature','invalid_device_roster','invalid_device_authority','invalid_device_object',
   'invalid_envelope','invalid_ack','message_conflict','mailbox_full','courier_disabled','invalid_courier_job','invalid_courier_author','invalid_courier_signature',
   'invalid_attachment','invalid_attachment_part','attachment_conflict','attachment_incomplete','attachment_denied','attachment_digest_mismatch',

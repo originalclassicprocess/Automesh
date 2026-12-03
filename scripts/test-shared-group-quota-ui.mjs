@@ -16,7 +16,7 @@ try{
   await context.route('**/*',r=>new URL(r.request().url()).origin===origin?r.continue():r.abort());
   await context.routeWebSocket('**/*',socket=>socket.close());
   const page=await context.newPage(),errors=[];page.on('pageerror',e=>errors.push(e.message));
-  await page.goto(origin);await page.getByRole('button',{name:'Русский',exact:true}).click();
+  await page.goto(origin);try{await page.getByRole('button',{name:'Русский',exact:true}).click();}catch(e){console.log('Browser errors:',errors);console.log((await page.locator('body').innerText()).slice(0,1200));await page.screenshot({path:'.release/0544-quota-start-failure.png'});throw e;}
   for(const kind of ['messages','files']){
    await page.evaluate(async kind=>{
     const [{default:Quota},{mount,unmount}]=await Promise.all([import('/src/lib/node/NodeQuotaDetails.svelte'),import('/node_modules/.vite/deps/svelte.js')]);
@@ -25,9 +25,10 @@ try{
     const quota={protocol:'automesh-queue-quota-v1',profileMessages:3,profileMessageLimit:100,profileMessageBytes:3000,profileMessageByteLimit:4194304,nodeMessages:3,nodeMessageLimit:1000,nodeRecords:3,nodeRecordLimit:2000,
      profileFiles:2,profileFileLimit:16,profileFileBytes:100000,nodeFiles:2,nodeFileLimit:128,reservedBytes:110000,maxBytes:67108864,
      groupObjects:3,groupOwn:2,groupRelayed:1,groupFileOwn:1,groupFileRelayed:1};
-    window.quotaDialog=dialog;window.quota=mount(Quota,{target:dialog,props:{kind,snapshot:{checkedAt:Date.now(),messages:3,quota}}});
+    window.quotaDialog=dialog;window.quota=mount(Quota,{target:dialog,props:{kind,snapshot:{checkedAt:Date.now(),messages:3,quota,groupState:{protocol:'automesh-group-state-v1',objects:17,bytes:2048,maxBytes:8388608,profileMaxBytes:4194304,objectLimit:2048}}}});
    },kind);
    const dialog=page.getByRole('dialog');await dialog.getByText('Сохранено за участников',{exact:true}).waitFor();
+   await dialog.getByText('Состав и состояние групп',{exact:true}).waitFor();
    assert.match(await dialog.innerText(),/один слот для всех получателей/);
    assert.match(await dialog.innerText(),/первого загрузившего/);
    assert.match(await dialog.innerText(),kind==='messages'?/Конверты профиля\s+3 \/ 100/:/Файлы профиля\s+2 \/ 16/);

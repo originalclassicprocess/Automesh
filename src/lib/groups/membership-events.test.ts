@@ -11,3 +11,12 @@ it('preserves one event per authenticated change and places notices by epochs de
   expect(membershipEventSlots(restored,entries,2).size).toBe(0);
   expect(membershipEventSlots(restored,entries.slice(0,1)).get('')).toEqual([event]);
 });
+
+it('deduplicates a rename notice and anchors it after the signed prior messages',()=>{
+  const actor=encodeAccountId(new Uint8Array(20).fill(1)),anchor=crypto.randomUUID();
+  const event:MembershipEvent={id:crypto.randomUUID(),epoch:1,kind:'settings',actor,target:actor,title:'New',after:[anchor],at:12345};
+  const restored=restoreMembershipEvents([event,event]);expect(restored).toEqual([event]);
+  const entries=[{id:anchor,epoch:1},{id:'later',epoch:1}] as GroupEntry[];
+  expect(membershipEventSlots(restored,entries).get('later')).toEqual([event]);
+  expect(membershipEventSlots(restored,entries.slice(0,1)).get('')).toEqual([event]);
+});

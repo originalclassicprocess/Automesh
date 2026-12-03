@@ -36,3 +36,12 @@ it('uses a matching, unique list of stored IDs from new nodes and still reads ol
  expect(readQueueSnapshot({messages:1,storedIds:['invalid']})?.storedIds).toBeUndefined();
  expect(readQueueSnapshot({messages:1})?.messages).toBe(1);
 });
+
+it('reports group recovery storage separately without inflating file or message slots',()=>{
+ const groupState={protocol:'automesh-group-state-v1',objects:17,bytes:2048,maxBytes:8388608,profileMaxBytes:4194304,objectLimit:2048};
+ const snapshot=readQueueSnapshot({messages:0,groupState})!;
+ expect(snapshot.groupState).toEqual(groupState);expect(snapshot.messages).toBe(0);expect(snapshot.quota).toBeUndefined();
+ const html=render(NodeQuotaDetails,{props:{snapshot}}).body;
+ expect(html).toContain('Состав и состояние групп');expect(html).toContain('2.0 КБ');
+ expect(readQueueSnapshot({messages:0,groupState:{...groupState,bytes:-1}})?.groupState).toBeUndefined();
+});

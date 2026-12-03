@@ -11,6 +11,50 @@ matched the release attestation and 172 immutable client asset hashes against
 and 0.5.40. Server node update 46922115131 preserved node identity/profiles/data.
 Installed home nodes were not modified or automatically updated.
 
+### Prepared 0.5.44 / node 0.4.25 — not deployed (2026-12-03)
+
+User testing accepted the general group experience after all members converged,
+but reported a missing group after long absence and repeated 0/100% file work.
+The current package addresses those reports together; the deployed version above
+remains unchanged until the release checks and node review complete.
+
+- Persist current participant/settings controls, owner-signed discovery rosters,
+  signed exit/recovery intents and account-private encrypted state checkpoints.
+  Relay authenticated changes through peers and reachable participant nodes.
+- Recover a missing local group from its own checkpoint without replacing local
+  history. An old account without such a checkpoint gets an owner-signed recovery
+  offer and must accept it; permanently lost keys cannot be reconstructed.
+- Detect divergent MLS state, establish fresh owner-authorized sender keys and
+  preserve the local history. This does not claim plaintext merging of messages
+  encrypted exclusively for another cryptographic branch.
+- Fence restored sender state as receive-only until fresh keys exist; old owner
+  devices stay receive-only instead of reusing copied sender keys. Compatibility
+  gates require new clients before owner epoch rotation.
+- Keep signed leave intents valid across unrelated epochs, reject old exits after
+  explicit re-admission, preserve local deletion tombstones, and retain signed
+  settings notices across later snapshots (48 recent events in state replay;
+  the local event timeline is retained).
+- Exchange verified full-file receipts across the complete history and node
+  terminal metadata. Finish partial uploads after all original recipients save;
+  do not infer file completion from card/read ACKs. Coordinate P2P/node downloads
+  so the same client does not fetch the same file concurrently by both routes.
+- Personal/group header actions now share one anchored right-hand block with
+  compact rows at narrow pane widths. Chromium/WebKit checks cover
+  320/375/390/480/768 px, notification menus, preserved touch targets, system
+  rename notices and receive-only recovery layout.
+- Recovery metadata uses a separate bounded quota, displayed in the node queue.
+  Payload deadlines and independent per-node copies remain unchanged. Current
+  state checkpoints have no time expiry; revoking their custodian removes them.
+- Local full app/server suite: 252 files, 1669 passed / one skipped. Default
+  unrestricted local parallelism exposed timing-sensitive legacy checks; the
+  complete rerun with two workers passed. Local canonical Windows node suite:
+  103 passed / 22 platform skips; types/core/translations passed. Real signed HTTP
+  recovery with every other member offline, two-node receipt reconciliation,
+  interrupted upload/restart and fresh-key branch repair are covered. Native
+  Canonical node PR #20 Windows/Linux/macOS CI passed. Final app artifacts and
+  physical acceptance remain separate gates. Node #20 still requires manual
+  review/merge; the current website has not been changed.
+
 ### Added in 0.5.43; retain in regression coverage
 
 - P2P-first delivery for online peers; immediate single-copy node storage for
@@ -82,9 +126,9 @@ Installed home nodes were not modified or automatically updated.
 2. **Participants and group continuity.** Verify title/photos/nicknames and
    noncontact account actions across physical devices. Verify offline admission,
    exclusion, leave, owner succession and long absences, including the bounded
-   24-change replay window. Settings/photo node archival is not implemented;
-   decide whether it is needed after recovery acceptance, without silently
-   treating authenticated member synchronization as an independent node backup.
+   24-change replay window. Node-archived controls and private recovery are
+   implemented in prepared 0.5.44 / node 0.4.25; verify long absence, mixed old
+   clients, explicit re-admission and loss of local history on physical devices.
 3. **Media and interface parity acceptance.** Exercise actual iPhone/iPad
    microphone permissions, recording/preview/cancel/send/retry, player behavior,
    tall media, the shared inventory, mobile keyboard/Back and focus/network

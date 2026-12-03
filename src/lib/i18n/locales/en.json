@@ -3456,5 +3456,13 @@
   "m_c18fa6eb2196": "All messages",
   "m_66cb7adceb94": "Mentions only",
   "m_1330997491ba": "The group photo is shared with its members during synchronization. The original image and metadata are not sent.",
-  "m_b2f569d47871": "Choose the crop and zoom before saving. A square copy without metadata is used; the original stays unchanged. Your photo is shared with contacts and members of your groups during synchronization. Each profile has its own photo. It is stored encrypted on a trusted device. The address pattern stays unchanged."
+  "m_b2f569d47871": "Choose the crop and zoom before saving. A square copy without metadata is used; the original stays unchanged. Your photo is shared with contacts and members of your groups during synchronization. Each profile has its own photo. It is stored encrypted on a trusted device. The address pattern stays unchanged.",
+  "m_1de93cfd7d1e": "renamed the group to",
+  "m_d20176ea2b7c": "changed the group name and photo",
+  "m_a32b280b2a97": "changed the group photo",
+  "m_ea1b1d0d61f4": "Restoring the secure group connection. Sending will be available after the keys are renewed.",
+  "m_1b80ec64d62e": "restored the secure connection",
+  "m_75c3d29fdfab": "Group synchronization",
+  "m_f2d43db812cd": "Group membership and state",
+  "m_6721409a9812": "Encrypted states and signed changes are stored separately from queued messages and files."
 }
