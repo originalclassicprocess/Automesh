@@ -37,11 +37,11 @@ describe('minimal interface components', () => {
     expect(body).toContain('aria-expanded="true"'); expect(body).toContain('role="note"'); expect(body).toContain('Описание функции');
   });
   it('shows a settings overview separately from section tabs', () => {
-    const props = { items:[{ id:'security',label:'Безопасность' }], descriptions:{ security:'Пароль и резервная копия' }, backupWarning:true, onSelect:()=>{} };
+    const props = { items:[{ id:'backups',label:'Резервные копии' }], descriptions:{ backups:'Проверка резервных копий' }, backupWarning:true, onSelect:()=>{} };
     const root = render(SettingsMenu, { props:{ ...props, section:'overview' } }).body;
-    expect(root).toContain('Меню настроек'); expect(root).toContain('Пароль и резервная копия');
-    const detail = render(SettingsMenu, { props:{ ...props, section:'security' } }).body;
+    expect(root).toContain('Меню настроек'); expect(root).toContain('Проверка резервных копий');
+    const detail = render(SettingsMenu, { props:{ ...props, section:'backups' } }).body;
     expect(detail).toContain('Разделы настроек'); expect(detail).toContain('Все настройки');
-    expect(detail).not.toContain('<select'); expect(detail).toContain('aria-haspopup="listbox"');expect(detail).toContain('Безопасность · !');
+    expect(detail).not.toContain('<select'); expect(detail).toContain('aria-haspopup="listbox"');expect(detail).toContain('Резервные копии · !');
   });
 });

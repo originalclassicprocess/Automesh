@@ -6,8 +6,8 @@
   import { contactReferenceFromInput } from './contact-input';
   import QrImageButton from '$lib/application/QrImageButton.svelte';
   import Avatar from './Avatar.svelte';
-  let { query = $bindable(''), ownId, onOpen, knownIds=[] }: {
-    query?: string; ownId: string; knownIds?:readonly string[];onOpen: (id: string, signalingUrl?: string) => void;
+  let { query = $bindable(''), ownId, onOpen, onSearch, knownIds=[] }: {
+    query?: string; onSearch?:()=>void; ownId: string; knownIds?:readonly string[];onOpen: (id: string, signalingUrl?: string) => void;
   } = $props();
   let scanner = $state(false);
   let camera = $state(false);
@@ -33,8 +33,8 @@
 </script>
 
 <div class="search-row">
-  <input type="search" bind:value={query} placeholder={$i18n.text("Имя, Mesh ID или ссылка контакта")}
-    aria-label={$i18n.text("Найти контакт или добавить по Mesh ID или ссылке")} maxlength="2048" oninput={() => error = ''}
+  <input type="search" bind:value={query} placeholder={$i18n.text("Чаты, сообщения, файлы или Mesh ID")}
+    aria-label={$i18n.text("Поиск чатов, сообщений и файлов или добавление по Mesh ID")} maxlength="2048" onfocus={()=>onSearch?.()} oninput={() => error = ''}
     onkeydown={(event) => { if (event.key === 'Enter' && !event.isComposing && canOpen) { event.preventDefault(); open(); } }} />
   {#if canOpen}<button type="button" onclick={() => open()} aria-label={$i18n.text("Открыть чат по Mesh ID")}>＋</button>{/if}
   <button type="button" onclick={() => scanner ? close() : scanner = true} aria-label={$i18n.text("Сканировать QR Mesh ID")} title={$i18n.text("Добавить по QR")} aria-expanded={scanner}>

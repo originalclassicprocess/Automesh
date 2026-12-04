@@ -116,12 +116,14 @@ describe('data-only restore in an authenticated profile', () => {
   beforeEach(async () => { opened = await openDataBackup(file, password, owner); key = await deriveChatStoreKey(identitySeed, owner); });
   afterEach(() => disposeFullBackup(opened));
   const baseline = () => normalizeLocalChatData({ selfNickname: 'Current', seedBackupVerified: true,
+    backupDashboard:{receipts:[],reminder:{days:7,startedAt:Date.now()-86400000,snoozedUntil:0,notifiedAt:0}},
     networkSettings: { quickReserve: false, nodes: [] }, deviceSettings: { enabled: false, allowCached: false, authority: null, peers: [] } });
   it('restores into initialized empty storage, preserves local authority/settings and does not replay outgoing messages', async () => {
     const before = baseline(); await saveLocalSessionData(key, owner, before, new Map());
     const restored = await restoreDataBackupToStore(opened, key, owner, () => {});
     expect(restored.networkSettings).toEqual(before.networkSettings); expect(restored.deviceSettings).toEqual(before.deviceSettings);
     expect(restored.seedBackupVerified).toBe(true);
+    expect(restored.backupDashboard).toEqual(before.backupDashboard);
     const message = restored.chats.byPeer[peer].messages[0];
     expect(message.restoredFromBackup).toBe(true); expect(message.delivery).toBeUndefined(); expect(message.deviceMessage).toBeUndefined();
     expect(await loadLocalFileData(key, owner, fileId)).toEqual(content);

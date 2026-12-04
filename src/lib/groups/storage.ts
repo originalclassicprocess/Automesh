@@ -33,9 +33,9 @@ export type GroupEntry = GroupPost & { hash: string; packet: string; audience?: 
   nodeSeal?:GroupNodeSeal;
   nodeStorage?:{courier:string;custodian:string;expiresAt:number;status:'uploading'|'stored'|'acknowledged'|'expired'|'canceled'};
   nodeStatus?: Record<string, GroupNodeStatus>; nodeFileStatus?: Record<string, GroupNodeStatus>; fileNode?: string; fileRequested?: true;
-  fileReady?: true; hidden?: true; transferStopped?: true; fileReceivedBy?: string[]; receivedBy?: string[]; receipts?: GroupReceipt[]; savedReceipts?:GroupSavedReceipt[] };
+  restoredFromBackup?:true; fileReady?: true; hidden?: true; transferStopped?: true; fileReceivedBy?: string[]; receivedBy?: string[]; receipts?: GroupReceipt[]; savedReceipts?:GroupSavedReceipt[] };
 export type GroupRoom = {
-  id: string; title: string; owner: string; members: string[];
+  id: string; title: string; owner: string; members: string[]; historyOnly?:true;
   draft?: GroupKeyDraft; keys: Record<string, string>; welcome?: string; mls?: string; entries: GroupEntry[]; actions?: GroupEntry[];
   recoveryOffer?:GroupArchive;
   recoveryTarget?:number;
@@ -138,7 +138,7 @@ export function groupChronology(entries: readonly GroupEntry[]): GroupEntry[] {
 }
 
 export function groupPeers(room: GroupRoom, self: string): string[] {
-  if (room.departed) return [];
+  if (room.departed || room.historyOnly) return [];
   return [...new Set([...room.members, ...(room.offer ? [room.offer.target] : [])])].filter(peer => peer !== self);
 }
 
@@ -215,6 +215,7 @@ export function restoreGroups(value: unknown): GroupRooms {
         ...(file && entry.fileReady === true ? { fileReady:true as const } : {}),
         ...(file && Array.isArray(entry.fileReceivedBy) ? { fileReceivedBy:audience.filter(peer => peer !== entry.from && entry.fileReceivedBy!.includes(peer)) } : {}),
         ...(file&&Array.isArray(entry.savedReceipts)?{savedReceipts:entry.savedReceipts.filter(r=>validGroupSavedReceipt(r)&&r.hash===entry.hash&&audience.includes(r.by)&&r.by!==entry.from).slice(0,MAX_GROUP_MEMBERS)}:{}),
+        ...(entry.restoredFromBackup === true ? {restoredFromBackup:true as const} : {}),
         ...(entry.hidden === true ? { hidden:true as const } : {}),
         ...(entry.transferStopped === true ? { transferStopped:true as const } : {}),
         ...(isValidAccountId(entry.route?.peer ?? '') ? { route:{ peer:entry.route!.peer,
@@ -247,7 +248,7 @@ export function restoreGroups(value: unknown): GroupRooms {
     }) : undefined;
     const repairRequest=parseGroupArchive(raw.repair?.request),repairDraft=raw.repair?.draft;
     const repairing=parseGroupArchive(raw.repairing);
-    const room: GroupRoom = { id:raw.id, title:raw.title, owner:raw.owner, members, keys, entries,
+    const room: GroupRoom = { ...(raw.historyOnly===true?{historyOnly:true as const}:{}), id:raw.id, title:raw.title, owner:raw.owner, members, keys, entries,
       epoch, memberEpochs,
       memberSince:Object.fromEntries(members.map(peer=>[peer,groupEpoch(raw.memberSince?.[peer])&&raw.memberSince[peer]<=(epoch??1)?raw.memberSince[peer]:
         (changes??[]).findLast((change:GroupChange)=>!!change.plan.key&&change.plan.target===peer)?.plan.epoch!+1||((epoch??1)===1||changes?.[0]?.plan.epoch===1?1:epoch??1)])),

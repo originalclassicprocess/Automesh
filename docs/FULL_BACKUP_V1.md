@@ -8,9 +8,41 @@ The new `.automesh-backup` file is a separate format, not a changed meaning of
 the old account backup. Target release: app 0.3.0. Actual deployment is verified
 separately. No identity migration or node update is required.
 
+## Prepared dashboard and group support — 2026-12-03, not released
+
+Backups now have their own settings section. Its diagram compares the current
+profile with actually decrypted and hash-checked files, not download clicks.
+Per-section records show creation/verification dates, age, counts and approximate
+bytes. Missing attachments remain an incomplete (yellow) section, even when the
+archive itself is valid. Existing files can be checked without restoring them.
+The bounded journal stores only counts, sizes and content digests inside the
+profile-encrypted local store. It cannot prove the user still possesses a file.
+Identity/seed verification is shown separately from history/file coverage.
+
+Full files now include local group history, system/control history, drafts and
+referenced complete group file bytes. Restored MLS state is receive-only and
+requires the existing authenticated recovery/key-update protocol before sending.
+Old posts are historical and stopped; node delivery credentials, pending joins,
+repairs and outgoing transfers are not resumed. A pending leave becomes a local
+left-group tombstone. Old archives cannot reinstate currently revoked membership.
+Data-only files continue to exclude group state and AI history; this is explicit
+in the UI. Other-device/account overwrite protections and size limits remain.
+
+Reminders are per unlocked profile (daily/weekly/fortnightly/every 30 days), with
+snoozing and next-due dates based on full-copy creation, not recheck time. They
+appear while the app runs or on return. A downloadable recurring calendar event
+supports closed-app reminders after the user imports it. No unreliable closed-PWA
+timer or automatic backup creation is claimed; the calendar is managed separately.
+
+Shared global search lives in the existing contact input. It searches the current
+profile's local personal/group/AI/LoRa history and filenames, applies text/local-day/
+media-kind filters and stable pages, and jumps to exact messages (loading old group
+pages). Ephemeral/control/hidden/departed/blocked content is excluded. It sends no
+search content to a server and writes no plaintext content index.
+
 ## User workflow
 
-Settings → Security → Full backup → enter current account password → create →
+Settings → Backups → Create a backup → enter current account password → create →
 download → choose the downloaded file and decrypt it to verify it.
 
 Restore from the entry screen: Restore account → Encrypted file → select file →

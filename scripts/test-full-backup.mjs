@@ -22,6 +22,7 @@ try {
   browser = await chromium.launch({executablePath,headless:true});
   const page = await browser.newPage({viewport:{width:390,height:844},acceptDownloads:true});
   const errors=[]; page.on('pageerror',e=>errors.push(e.message));
+  await page.addInitScript(()=>localStorage.setItem('automesh.ui-language.v1','ru'));
   await page.goto(origin+'/dev/backups');
   await page.getByLabel('Текущий пароль',{exact:true}).fill('Public-fixture-password-2026');
   await page.getByRole('button',{name:'Создать полную копию',exact:true}).click();
@@ -47,6 +48,7 @@ try {
   // Exercise the normal entry screen, password setup, IndexedDB commit and
   // subsequent unlock in an entirely separate destination browser context.
   const destination = await browser.newContext({viewport:{width:1100,height:850}});
+  await destination.addInitScript(()=>localStorage.setItem('automesh.ui-language.v1','ru'));
   const restore = await destination.newPage(); restore.on('pageerror',e=>errors.push(e.message));
   await restore.goto(origin+'/');
   await restore.getByRole('button',{name:'Восстановить аккаунт',exact:true}).click();

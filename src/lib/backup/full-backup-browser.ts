@@ -1,3 +1,4 @@
+import { selectBackupData, type BackupPlan } from './selection';
 import { accountFromMnemonic } from '$lib/application/account';
 import { deriveProfileSeed } from '$lib/profiles/keys';
 import { readProfilesForBackup } from '$lib/profiles/backup-browser';
@@ -28,7 +29,7 @@ async function keysFor(root: Uint8Array, owner: string, registry: ProfileRegistr
   return keys;
 }
 
-export async function captureFullBackup(seed: Uint8Array, owner: string, guard: () => void, onlyAccountId?: string): Promise<{ registry?: ProfileRegistry; profiles: BackupProfile[] }> {
+export async function captureFullBackup(seed: Uint8Array, owner: string, guard: () => void, onlyAccountId?: string, plan?:BackupPlan): Promise<{ registry?: ProfileRegistry; profiles: BackupProfile[] }> {
   const account = await accountFromMnemonic(new TextDecoder('utf-8', { fatal: true }).decode(seed));
   const profiles: BackupProfile[] = [];
   try {
@@ -39,10 +40,24 @@ export async function captureFullBackup(seed: Uint8Array, owner: string, guard: 
       if (!keys.has(onlyAccountId)) throw new Error('backup_wrong_account');
       for (const id of keys.keys()) if (id !== onlyAccountId) keys.delete(id);
     }
-    const snapshot = await snapshotLocalStorage([...keys.keys()], MAX_FULL_BACKUP_BYTES, guard);
+    if(plan?.accounts){for(const id of keys.keys())if(!plan.accounts.includes(id))keys.delete(id);}
+    if(!keys.size)throw Error('backup_empty');
+    const metadata = await snapshotLocalStorage([...keys.keys()], MAX_FULL_BACKUP_BYTES, guard,()=>false);
+    const selected=new Map<string,Awaited<ReturnType<typeof openSealedChatData>>>();
+    const references=new Map<string,ReturnType<typeof referencedBackupFiles>>();
+    for(const record of metadata.accounts){
+      const raw=await openSealedChatData(keys.get(record.accountId)!,record.accountId,record);guard();
+      const data=plan?selectBackupData(raw,plan.scope,plan.access):raw;
+      selected.set(record.accountId,data);references.set(record.accountId,referencedBackupFiles(data));
+    }
+    const snapshot = await snapshotLocalStorage([...keys.keys()],MAX_FULL_BACKUP_BYTES,guard,f=>references.get(f.accountId)?.has(f.id)===true);
+    if(snapshot.accounts.length!==metadata.accounts.length||snapshot.accounts.some(r=>{
+      const old=metadata.accounts.find(a=>a.accountId===r.accountId);
+      return !old||new Uint8Array(old.cipher).length!==new Uint8Array(r.cipher).length||new Uint8Array(old.cipher).some((b,i)=>b!==new Uint8Array(r.cipher)[i])||new Uint8Array(old.iv).some((b,i)=>b!==new Uint8Array(r.iv)[i]);
+    }))throw Error('backup_snapshot_changed');
     for (const record of snapshot.accounts) {
       const key = keys.get(record.accountId)!;
-      const data = await openSealedChatData(key, record.accountId, record); guard();
+      const data = selected.get(record.accountId)!; guard();
       const files = new Map<string, Uint8Array>(); profiles.push({ accountId: record.accountId, data, files });
       const referenced = referencedBackupFiles(data);
       for (const file of snapshot.files.filter(f => f.accountId === record.accountId && referenced.has(f.id))) {

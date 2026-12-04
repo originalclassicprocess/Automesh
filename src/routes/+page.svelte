@@ -294,6 +294,14 @@ import { SEED_WORD_COUNTS } from '$lib/vault/seed-words';
 import { passwordPolicyError } from '$lib/vault/password-policy';
 import BackupReader from '$lib/vault/BackupReader.svelte';
 import FullBackup from '$lib/backup/FullBackup.svelte';
+import BackupSelection from '$lib/backup/BackupSelection.svelte';
+import BackupRestore from '$lib/backup/BackupRestore.svelte';
+import type { BackupPlan, BackupSection as SelectionSection } from '$lib/backup/selection';
+import BackupCheck from '$lib/backup/BackupCheck.svelte';
+import BackupDashboard from '$lib/backup/BackupDashboard.svelte';
+import { backupCoverage, emptyBackupDashboard, normalizeBackupDashboard, backupDueAt, type Coverage, type BackupDashboardState, type BackupReceipt } from '$lib/backup/dashboard';
+import GlobalSearch from '$lib/chat/GlobalSearch.svelte';
+import type { GlobalSearchHit } from '$lib/chat/global-search';
 import { captureFullBackup, restoreFullBackup } from '$lib/backup/full-backup-browser';
 import { restoreDataBackupToStore } from '$lib/backup/data-backup-browser';
 import type { DataBackupContents } from '$lib/backup/data-backup';
@@ -392,6 +400,68 @@ let pendingProfileBackup: ProfileRegistry | undefined;
 let pendingFullBackup: FullBackupContents | undefined;
 let pendingFullRestored = false;
 let fullBackupOpen = $state(false);
+let backupTask=$state<'all'|'custom'|'restore'|''>('');
+let backupPlan=$state.raw<BackupPlan|undefined>();
+let backupInitialSection=$state<SelectionSection|undefined>();
+function openBackupTask(task:'all'|'custom'|'restore',section?:SelectionSection){
+  backupTask=task;backupPlan=undefined;backupInitialSection=section;fullBackupOpen=task==='all';
+}
+function closeBackupTask(){fullBackupOpen=false;backupTask='';backupPlan=undefined;}
+
+let backupDashboard = $state.raw<BackupDashboardState>(emptyBackupDashboard());
+let backupInventory = $state.raw<Coverage[]>([]), backupReading=$state(false), backupError=$state('');
+let backupRequest=0;
+let globalSearchOpen=$state(false);
+let nativeChatView:MeshtasticChannels|undefined=$state();
+let agentChatView:LocalAgentChat|undefined=$state();
+const globalSearchData=$derived.by(()=>(globalSearchOpen||chatSearch.trim()) ? chatSnapshot() : null);
+async function saveBackupDashboard(next:BackupDashboardState):Promise<boolean>{
+  if(!trustedSession||!chatStoreKey||screen!=='account')return false;
+  const generation=authGeneration,previous=backupDashboard;
+  backupDashboard=normalizeBackupDashboard({...next,receipts:next.receipts.filter(r=>r.accountId===address)});
+  const saved=await persistLocalChats();
+  if(generation!==authGeneration)return false;
+  if(!saved)backupDashboard=previous;
+  return saved;
+}
+async function rememberBackup(receipt:BackupReceipt){
+  if(receipt.accountId!==address)return false;
+  const saved=await saveBackupDashboard({...backupDashboard,receipts:[...backupDashboard.receipts.filter(r=>r.id!==receipt.id),receipt].slice(-12)});
+  if(saved)void refreshBackupInventory();
+  return saved;
+}
+async function refreshBackupInventory(){
+  if(screen!=='account')return;
+  const request=++backupRequest,generation=authGeneration,owner=address;
+  backupReading=true;backupError='';
+  try{
+    await historyWrites.settled();
+    const disk=trustedSession?await inspectChatStorage(owner):undefined;
+    if(request!==backupRequest||generation!==authGeneration)return;
+    const files=new Map((disk?.files??[]).map(f=>[f.id,Math.max(0,f.bytes-28)]));
+    for(const [id,b] of sessionFiles)files.set(id,b.length);
+    const data=chatSnapshot(),coverage=await backupCoverage(data,files);
+    if(request===backupRequest&&generation===authGeneration)backupInventory=coverage;
+  }catch{if(request===backupRequest&&generation===authGeneration)backupError='Не удалось проверить локальные данные. Повторите.';}
+  finally{if(request===backupRequest&&generation===authGeneration)backupReading=false;}
+}
+$effect(()=>{if(screen==='account'&&accountView==='profile'&&settingsSection==='backups')untrack(()=>void refreshBackupInventory());});
+async function openGlobalResult(hit:GlobalSearchHit){
+  if(navigationBusy())return;
+  const generation=authGeneration;
+  changeAccountView('chats');
+  if(hit.kind==='group')openGroupChat(hit.chat);
+  else if(hit.kind==='agent')openLocalAgentChat();
+  else if(hit.kind==='radio')openNativeChannels(hit.chat);
+  else void openConversation(hit.chat);
+  await tick();await new Promise<void>(resolve=>requestAnimationFrame(()=>resolve()));
+  if(generation!==authGeneration)return;
+  if(hit.kind==='group'&&selectedGroupId===hit.chat)await groupChat?.showOriginal(hit.id,'instant');
+  else if(hit.kind==='agent'&&localAgentOpen)await agentChatView?.showOriginal(hit.id);
+  else if(hit.kind==='radio'&&nativeSelected===hit.chat)nativeChatView?.showOriginal(hit.id);
+  else if(hit.kind==='chat'&&sessionChats.activePeer===hit.chat)jumpToMessage(hit.id);
+}
+
 let authNickname = $state('');
 let registrationWordCount = $state(DEFAULT_SEED_WORD_COUNT);
 
@@ -787,6 +857,7 @@ let activeMessages = $derived(visibleChatMessages(activeConversation?.messages ?
 let activeEphemeralStates = $derived(ephemeralStates(activeConversation?.messages ?? []));
 let activePins = $derived(messagePins(activeConversation?.messages ?? [], address, sessionChats.activePeer));
 let keyBudgetNow = $state(Date.now());
+const backupReminderDue=$derived(screen==='account' && trustedSession && backupDueAt(backupDashboard)>0 && keyBudgetNow>=backupDueAt(backupDashboard));
 let activeKeyBudget = $derived(offlineKeyBudget(address, sessionChats.activePeer, trustedSession, courierState, offlineDeliveryState, courierStatus.connection === 'connected', keyBudgetNow, courierStatus.keyStocks?.[sessionChats.activePeer]));
 let otherUnread = $derived(otherUnreadCount(sessionChats.byPeer, sessionChats.activePeer));
 let networkSummaryOpen = $state(false), nodeBudgetOpen = $state(false), fileDragActive = $state(false);
@@ -1049,7 +1120,7 @@ function receiveNativeStatus(node:number,update:ChannelStatus){
   meshtastic=channelMessageStatus(meshtastic,c.key,node,update.id,update.status,update.failure);saveNativeSoon();
 }
 function openNativeChannels(value?:string){
-  if(navigationBusy()||voiceBusy||!meshtastic.enabled)return;
+  if(navigationBusy()||voiceBusy||!meshtastic.enabled&&!meshtastic.channels.some(c=>nativeToken(c)===value))return;
   localAgentOpen=false; selectedGroupId='';
   clearMediaPreview();selecting=false;messageTools=null;attachmentMenu=false;emojiOpen=false;nativeOpen=true;mobilePane='chat';
   selectNativeChannel(value||nativeLive[0]||(nativeListed[0]?nativeToken(nativeListed[0]):''));
@@ -1912,6 +1983,8 @@ function applyChatData(saved: LocalChatData): void {
   seedNoticeDismissed = saved.seedNoticeDismissed === true; deviceOffer = saved.deviceOffer === true;
   selfAvatar = normalizeAvatar(saved.selfAvatar) ?? ''; peerAvatars = normalizePeerAvatars(saved.peerAvatars);
   avatarBusy = false; avatarError = '';
+  backupDashboard=normalizeBackupDashboard(saved.backupDashboard);
+  backupInventory=[];backupRequest++;backupReading=false;backupError='';globalSearchOpen=false;
   seedBackupVerified = saved.seedBackupVerified === true;
   readReceiptsEnabled = saved.readReceiptsEnabled;
   autoLockMinutes = normalizeAutoLockMinutes(saved.autoLockMinutes);
@@ -1944,6 +2017,7 @@ async function restoreLocalChats(seed: Uint8Array, trusted: boolean): Promise<vo
   mediaLibrary = emptyMediaLibrary(); mediaOpen = false; receivedPack = null;
   selfNickname = ''; selfLinks = []; peerLinks = {}; seedNoticeDismissed = false; deviceOffer = false;
   selfAvatar = ''; peerAvatars = {}; avatarBusy = false; avatarError = '';
+  backupTask='';backupPlan=undefined;backupDashboard=emptyBackupDashboard();backupInventory=[];backupRequest++;backupReading=false;globalSearchOpen=false;
   seedBackupVerified = false;
   readReceiptsEnabled = true;
   trustedReadReceiptsPreference = true;
@@ -1995,6 +2069,7 @@ function persistLocalChats(): Promise<boolean> {
       snapshot.mediaLibrary = normalizeMediaLibrary(mediaLibrary);
       snapshot.experimentalGroups = groupRooms.length ? groupRooms : undefined;
       snapshot.chatList = normalizeChatListPreferences(chatListPreferences);
+      snapshot.backupDashboard=normalizeBackupDashboard(backupDashboard);
       // Cache linking can commit ahead of this previously captured snapshot.
       // Preserve its durable references before old duplicate blobs are removed.
       preserveSnapshotMediaRefs(snapshot.chats, sessionChats);
@@ -2049,7 +2124,7 @@ function dismissAccountNotice(kind: 'backup' | 'devices') {
   void persistLocalChats();
 }
 function openAccountBackup() {
-  hideDisplayedSecrets(); status = ''; changeAccountView('profile'); selectSettings('security'); backupOpen = true;
+  hideDisplayedSecrets(); status = ''; changeAccountView('profile'); selectSettings('backups'); backupOpen = true;
   void tick().then(() => document.getElementById('seed-backup-section')?.scrollIntoView({block:'start'}));
 }
 
@@ -2065,10 +2140,12 @@ async function confirmSeedBackup(): Promise<boolean> {
   const accountId = address;
   if (!accountId || screen !== 'account') return false;
   const previous = seedBackupVerified;
+  const oldDashboard=backupDashboard;
+  backupDashboard={...backupDashboard,accessVerifiedAt:Date.now()};
   seedBackupVerified = true;
   const saved = await persistLocalChats();
   if (address !== accountId || screen !== 'account') return false;
-  if (!saved) seedBackupVerified = previous;
+  if (!saved) {seedBackupVerified = previous;backupDashboard=oldDashboard;}
   return saved;
 }
 
@@ -2652,7 +2729,7 @@ async function restoreBackup(backup: OpenedBackup): Promise<boolean> {
   return screen === 'setPin';
 }
 
-async function exportFullData(seed: Uint8Array, current: () => void, onlyCurrent = false) {
+async function exportFullData(seed: Uint8Array, current: () => void, onlyCurrent = false, plan?:BackupPlan) {
   if (!trustedSession || !chatStoreKey || navigationBusy() || attachingFiles) throw new Error('backup_session_unavailable');
   const generation = authGeneration, owner = rootAccountId || address, active = address;
   const key = chatStoreKey; memoryBusy = true;
@@ -2662,7 +2739,7 @@ async function exportFullData(seed: Uint8Array, current: () => void, onlyCurrent
     await previous?.disconnect(); await stopping; guard(); pauseFileTransfers();
     await historyWrites.settled(); await Promise.all([...pendingFileWrites]); guard();
     await saveLocalSessionData(key, active, chatSnapshot(), sessionFiles); guard();
-    const snapshot = await captureFullBackup(seed, owner, guard, onlyCurrent ? active : undefined);
+    const snapshot = await captureFullBackup(seed, owner, guard, onlyCurrent ? active : undefined, plan);
     return { ...snapshot, ...(activeProfileId ? { selectedProfileId: activeProfileId } : {}) };
   } finally {
     memoryBusy = false;
@@ -2670,7 +2747,7 @@ async function exportFullData(seed: Uint8Array, current: () => void, onlyCurrent
   }
 }
 
-async function restoreDataArchive(full: DataBackupContents, current: () => void): Promise<boolean> {
+async function restoreDataArchive(full: DataBackupContents, current: () => void, fullProfile=false): Promise<boolean> {
   if (!trustedSession || !chatStoreKey || navigationBusy() || attachingFiles || full.accountId !== address) throw new Error('backup_session_unavailable');
   const generation = authGeneration, active = address, key = chatStoreKey;
   const guard = () => { current(); if (generation !== authGeneration || screen !== 'account' || active !== address || endingSession) throw new Error('backup_session_changed'); };
@@ -2680,7 +2757,7 @@ async function restoreDataArchive(full: DataBackupContents, current: () => void)
     await previous?.disconnect(); await stopping; guard(); pauseFileTransfers();
     await historyWrites.settled(); await Promise.all([...pendingFileWrites]); guard();
     await saveLocalSessionData(key, active, chatSnapshot(), sessionFiles); guard();
-    const data = await restoreDataBackupToStore(full, key, active, guard);
+    const data = await restoreDataBackupToStore(full, key, active, guard,fullProfile?'fullProfile':'data');
     if (generation === authGeneration && screen === 'account' && address === active && !endingSession) {
       for (const bytes of sessionFiles.values()) bytes.fill(0);
       sessionFiles.clear(); applyChatData(data); sessionChats.activePeer = '';
@@ -6072,6 +6149,7 @@ async function initializeChat() {
 
 function chatSnapshot(): LocalChatData {
   return snapshotLocalChatData({
+    backupDashboard,
     chatList:chatListPreferences,
     ...(groupRooms.length ? { experimentalGroups:groupRooms } : {}),
     agentSettings:normalizeAgentSettings(agentSettings),
@@ -6643,6 +6721,7 @@ function forgetOpenAccount(mode: 'lock' | 'logout'): void {
   signalingStatus = 'idle';
   selfNickname = ''; selfLinks = []; peerLinks = {}; seedNoticeDismissed = false; deviceOffer = false;
   selfAvatar = ''; peerAvatars = {}; avatarBusy = false; avatarError = '';
+  backupTask='';backupPlan=undefined;backupDashboard=emptyBackupDashboard();backupInventory=[];backupRequest++;backupReading=false;globalSearchOpen=false;
   seedBackupVerified = false;
   readReceiptsEnabled = false;
   autoLockMinutes = DEFAULT_AUTO_LOCK_MINUTES;
@@ -6909,6 +6988,13 @@ async function changePassword(): Promise<void> {
       <NodeQueueOverview nodeUrl={courierState.node?.url} chats={queueChats} cleanup={courierStatus.cleanup} snapshot={courierStatus.queue} connected={courierStatus.connection==='connected'} onOpen={(peer,id,group)=>void openQueueMessage(peer,id,group)} onClear={peer=>void clearQueueCounters(peer)} onRefresh={()=>courierDelivery?.wake()} />
     </CompactDialog>
   {/if}
+  {#if backupReminderDue}
+    <aside class="backup-reminder" role="status">
+      <span>{$i18n.text('Пора сделать и проверить резервную копию.')}</span>
+      <button type="button" onclick={()=>{changeAccountView('profile');selectSettings('backups');}}>{$i18n.text('Открыть резервные копии')}</button>
+      <button type="button" onclick={()=>void saveBackupDashboard({...backupDashboard,reminder:{...backupDashboard.reminder,snoozedUntil:Date.now()+86400000}})}>{$i18n.text('Напомнить завтра')}</button>
+    </aside>
+  {/if}
   {#if accountView === 'chats'}<AccountNotices backup={!seedBackupVerified && !seedNoticeDismissed} devices={deviceOffer}
     openBackup={openAccountBackup} openDevices={showDevices} dismiss={dismissAccountNotice} />{/if}
 
@@ -7099,7 +7185,7 @@ async function changePassword(): Promise<void> {
   <SettingsMenu section={settingsSection} items={settingsMenu} descriptions={settingsDescriptions}
     backupWarning={!seedBackupVerified} onSelect={id => selectSettings(id as SettingsSection)} />
 
-  {#if settingsSection !== 'overview' && settingsSection !== 'application' && settingsSection !== 'security' && settingsSection !== 'about' && !(settingsSection === 'files' && mediaSettingsSection === 'storage')}
+  {#if settingsSection !== 'overview' && settingsSection !== 'application' && settingsSection !== 'security' && settingsSection !== 'backups' && settingsSection !== 'about' && !(settingsSection === 'files' && mediaSettingsSection === 'storage')}
     <p class="help-text">{$i18n.text("Для этого профиля на этом устройстве")}</p>
   {/if}
   {#if settingsSection === 'files'}
@@ -7392,19 +7478,7 @@ async function changePassword(): Promise<void> {
       <p class="help-text">{$i18n.text("Менее безопасно: отзыв устройства может стать известен позже. По умолчанию выключено.")}</p>
     </details>
   </div>
-  <div class="settings-section">
-    <h4>{$i18n.text("Резервные копии")}</h4>
-    <p>{$i18n.text("Полная копия, только доступ к аккаунту или данные без сида. Бумажный сид остаётся доступен ниже.")}</p>
-    {#if fullBackupOpen}
-      {#key address}<FullBackup accountId={rootAccountId || address} dataAccountId={address} nickname={selfNickname}
-        capture={exportFullData} readProfiles={exportProfiles} onIdentityVerified={confirmSeedBackup}
-        restoreData={restoreDataArchive} onClose={() => fullBackupOpen = false} />{/key}
-    {:else}
-      <button type="button" disabled={!trustedSession || navigationBusy() || attachingFiles} onclick={() => fullBackupOpen = true}>{$i18n.text("Открыть резервные копии")}</button>
-      {#if !trustedSession}<p class="help-text">{$i18n.text("Для полного экспорта включите доверенный режим, чтобы сохранить текущие данные.")}</p>{/if}
-      <HelpInfo label={$i18n.text("Справка: восстановление резервной копии")} text={$i18n.text("Полная копия и копия доступа открываются на экране входа: «Восстановить аккаунт → Зашифрованный файл». Копия данных импортируется в уже открытый профиль через раздел резервных копий, только в пустую историю. Существующие чаты не перезаписываются.")} />
-    {/if}
-  </div>
+
   <div class="settings-section">
     {#if tabCoordinationUnsupported}<p role="alert" class="help-text">{$i18n.text("Браузер не поддерживает защиту от повторного входа во вкладках. Не открывайте этот аккаунт одновременно в нескольких вкладках.")}</p>{/if}
     <div class="setting-label">
@@ -7415,6 +7489,59 @@ async function changePassword(): Promise<void> {
       {switchingTrust ? $i18n.text("Переключаем…") : trustedSession ? $i18n.text("Перейти в недоверенный режим") : $i18n.text("Сделать устройство доверенным")}
     </button>
   </div>
+  {/if}
+
+  {#if settingsSection === 'backups'}
+  <div class="settings-section">
+    <div class="backup-actions" aria-label={$i18n.text('Действия с резервными копиями')}>
+      <button type="button" class="primary" disabled={!trustedSession||navigationBusy()} onclick={()=>openBackupTask('all')}>{$i18n.text('Сохранить всё')}</button>
+      <button type="button" disabled={!trustedSession||navigationBusy()} onclick={()=>openBackupTask('custom')}>{$i18n.text('Выбрать, что сохранить')}</button>
+      <button type="button" disabled={!trustedSession||navigationBusy()} onclick={()=>openBackupTask('restore')}>{$i18n.text('Восстановить из копии')}</button>
+    </div>
+    <p class="help-text">{$i18n.text('Все профили, доступ, переписка и доступные файлы — одним архивом.')}</p>
+    {#if backupTask==='custom'&&!fullBackupOpen}
+      {#key address+String(backupInitialSection)}<BackupSelection data={chatSnapshot()} self={address} initialSection={backupInitialSection} onChoose={plan=>{backupPlan=plan;fullBackupOpen=true;}} onClose={closeBackupTask}/>{/key}
+    {:else if backupTask==='restore'}
+      {#key address}<BackupRestore owner={rootAccountId||address} profile={address} onRestore={restoreDataArchive} onClose={closeBackupTask}/>{/key}
+    {/if}
+    {#if fullBackupOpen}
+      {#key address+backupTask}<FullBackup accountId={rootAccountId||address} dataAccountId={address} nickname={selfNickname}
+        capture={exportFullData} readProfiles={exportProfiles} onIdentityVerified={confirmSeedBackup} onVerified={rememberBackup}
+        plan={backupPlan} showModeChoice={false} initialMode={backupPlan?backupPlan.access?(backupPlan.scope.sections.length?'full':'identity'):'data':'full'}
+        restoreData={restoreDataArchive} onClose={closeBackupTask}/>{/key}
+    {/if}
+    <BackupDashboard coverage={backupInventory} journal={backupDashboard} loading={backupReading} error={backupError} trusted={trustedSession}
+      onRefresh={()=>void refreshBackupInventory()} onCreate={()=>openBackupTask('all')} onSection={section=>openBackupTask('custom',section)} onSave={saveBackupDashboard}/>
+    <BackupCheck owner={rootAccountId||address} profile={address} onVerified={rememberBackup} onAccessVerified={confirmSeedBackup}/>
+
+  </div>
+  <div class="settings-section" id="seed-backup-section">
+    <h4>{$i18n.text("Бумажная копия сида")}</h4>
+
+    <div class="setting-label">
+      <span>{$i18n.text("Seed-фраза")}</span>
+      <HelpInfo label={$i18n.text("Справка: seed-фраза")} text={appHelp.seed} open={openHelp === 'seed'} onToggle={() => toggleHelp('seed')} />
+    </div>
+
+    {#if !seedBackupVerified}
+      <p><span class="backup-warning" aria-hidden="true">!</span> {$i18n.text("Сделайте резервную копию seed-фразы.")}</p>
+    {:else}
+      <p><small>{$i18n.text("Запись seed-фразы проверена.")}</small></p>
+    {/if}
+    {#if backupOpen}
+      {#if !trustedSession}<p class="help-text">{$i18n.text("В недоверенном режиме файл содержит только seed и ник. Чтобы сохранить ранее созданную связку профилей, включите доверенный режим и создайте файл заново.")}</p>{/if}
+      <SeedBackup accountId={rootAccountId || address} nickname={selfNickname} readProfiles={exportProfiles} onSeedConsumed={() => {}} onVerified={confirmSeedBackup} onSkip={() => backupOpen = false} />
+    {:else}
+      <button type="button" onclick={() => { hideDisplayedSecrets(); status = ''; backupOpen = true; }}>{$i18n.text("Показать seed и проверить запись")}</button>
+    {/if}
+  </div>
+
+  <details class="settings-section" bind:open={profileBackupOpen}><summary>{$i18n.text("Перенос и восстановление списка профилей")}</summary>
+    {#if profileBackupOpen}
+      <ProfilesPanel accountId={rootAccountId || address} nickname={selfNickname} trusted={trustedSession} {activeProfileId} mode="backup"
+        onChange={profileChanged} blocked={authBusy || endingSession || switchingTrust || memoryBusy || panicBusy || profileSwitchBusy} />
+    {/if}
+  </details>
   {/if}
 
   {#if settingsSection === 'ai' && profileNetwork}
@@ -7468,33 +7595,7 @@ async function changePassword(): Promise<void> {
     <button class="primary" onclick={changePassword} disabled={authBusy || switchingTrust || endingSession}>{$i18n.text("Сменить пароль")}</button>
   </div>
 
-  <div class="settings-section" id="seed-backup-section">
-    <h4>{$i18n.text("Бумажная копия сида")}</h4>
 
-    <div class="setting-label">
-      <span>{$i18n.text("Seed-фраза")}</span>
-      <HelpInfo label={$i18n.text("Справка: seed-фраза")} text={appHelp.seed} open={openHelp === 'seed'} onToggle={() => toggleHelp('seed')} />
-    </div>
-
-    {#if !seedBackupVerified}
-      <p><span class="backup-warning" aria-hidden="true">!</span> {$i18n.text("Сделайте резервную копию seed-фразы.")}</p>
-    {:else}
-      <p><small>{$i18n.text("Запись seed-фразы проверена.")}</small></p>
-    {/if}
-    {#if backupOpen}
-      {#if !trustedSession}<p class="help-text">{$i18n.text("В недоверенном режиме файл содержит только seed и ник. Чтобы сохранить ранее созданную связку профилей, включите доверенный режим и создайте файл заново.")}</p>{/if}
-      <SeedBackup accountId={rootAccountId || address} nickname={selfNickname} readProfiles={exportProfiles} onSeedConsumed={() => {}} onVerified={confirmSeedBackup} onSkip={() => backupOpen = false} />
-    {:else}
-      <button type="button" onclick={() => { hideDisplayedSecrets(); status = ''; backupOpen = true; }}>{$i18n.text("Показать seed и проверить запись")}</button>
-    {/if}
-  </div>
-
-  <details class="settings-section" bind:open={profileBackupOpen}><summary>{$i18n.text("Перенос и восстановление списка профилей")}</summary>
-    {#if profileBackupOpen}
-      <ProfilesPanel accountId={rootAccountId || address} nickname={selfNickname} trusted={trustedSession} {activeProfileId} mode="backup"
-        onChange={profileChanged} blocked={authBusy || endingSession || switchingTrust || memoryBusy || panicBusy || profileSwitchBusy} />
-    {/if}
-  </details>
   <div class="settings-section">
     <div class="setting-label">
       <label for="auto-lock">{$i18n.text("Автоблокировка")}</label>
@@ -7540,8 +7641,12 @@ async function changePassword(): Promise<void> {
   {/if}
   <div class="chat-layout" class:show-chat={mobilePane === 'chat'} class:show-list={mobilePane === 'list'}>
     <nav class="conversation-list" aria-label={$i18n.text("Все чаты")}>
-      <ContactSearch bind:query={chatSearch} ownId={address} knownIds={sessionChats.order} onOpen={(peer, route) => void addConversation(peer, route)} />
+      <ContactSearch onSearch={()=>globalSearchOpen=true} bind:query={chatSearch} ownId={address} knownIds={sessionChats.order} onOpen={(peer, route) => void addConversation(peer, route)} />
       <div class="conversation-items" class:with-new-chat={profileNetwork}>
+      {#if globalSearchOpen||chatSearch.trim()}
+        <button type="button" onclick={()=>{globalSearchOpen=false;chatSearch='';}}>{$i18n.text('Закрыть поиск')}</button>
+        <h4>{$i18n.text('Чаты и контакты')}</h4>
+      {/if}
       {#each conversationItems as item (`${item.kind}:${item.id}`)}
         {@const pinned = chatListPreferences.pinned.includes(chatListKey(item.kind,item.id))}
         {#if item.kind === 'agent'}
@@ -7579,6 +7684,9 @@ async function changePassword(): Promise<void> {
             muted={chatNotificationsMuted(notificationState,item.id,keyBudgetNow)} />
         {/if}
       {/each}
+      {#if (globalSearchOpen||chatSearch.trim())&&globalSearchData}
+        <GlobalSearch query={chatSearch} data={globalSearchData} self={address} onOpen={hit=>void openGlobalResult(hit)} />
+      {/if}
       {#if meshtastic.enabled&&meshtastic.channels.some(c=>!nativeLive.includes(nativeToken(c))&&c.messages.length)}<label class="native-saved-toggle"><input type="checkbox" checked={meshtastic.showAll} onchange={e=>void setNativePreferences({showAll:e.currentTarget.checked}).catch(error=>status=error.message)}/>{$i18n.text('Все сохранённые радиоканалы')}</label>{/if}
       {#if !conversationItems.length && !typedContact}<p>{$i18n.text(chatSearch?'Ничего не найдено.':'Пока нет собеседников.')}</p>{/if}
       </div>
@@ -7645,7 +7753,7 @@ async function changePassword(): Promise<void> {
           </GroupChat>
         {/key}
       {:else if localAgentOpen}
-        <LocalAgentChat messages={localAgentHistory} bind:draft={localAgentDraft} ready={localAgentReady}
+        <LocalAgentChat bind:this={agentChatView} messages={localAgentHistory} bind:draft={localAgentDraft} ready={localAgentReady}
           blocked={agentBusy || localAgentModelSaving || navigationBusy()} working={localAgentBusy} notice={localAgentNotice}
           models={localAgentFiles} modelId={localAgentChoice} builtInModel={localAgentBuiltIn} onModelChange={id => void selectLocalAgentModel(id)}
           onBack={showChatList} onConfigure={() => { changeAccountView('profile'); selectSettings('ai'); }}
@@ -7653,7 +7761,7 @@ async function changePassword(): Promise<void> {
       {:else if nativeOpen}
         {@const radioAgentPeer = 'radio:' + nativeSelected}
         {@const agentChannel = agentRadioChannel(radioAgentPeer)}
-        {#key nativeSelected}<MeshtasticChannels data={meshtastic} selected={nativeSelected} live={nativeLive} connected={radioConnection==='connected'} busy={nativeSending||radioBusy} board={radioBoardLabel} link={contactLink(address)} initialUnread={nativeInitialUnread} forwardDone={nativeForwardDone}
+        {#key nativeSelected}<MeshtasticChannels bind:this={nativeChatView} data={meshtastic} selected={nativeSelected} live={nativeLive} connected={radioConnection==='connected'} busy={nativeSending||radioBusy} board={radioBoardLabel} link={contactLink(address)} initialUnread={nativeInitialUnread} forwardDone={nativeForwardDone}
           onSignature={setNativeSignature} onSend={sendNativeText} onReaction={sendNativeReaction} onDelete={deleteNativeMessages} onDraft={setNativeDraft} onForward={openNativeForward} onBottom={nativeBottom}
           onSettings={()=>openConnectionSection('radio')} onBack={()=>{nativeOpen=false;showChatList();}}>
           {#snippet agentControls(ask, canAsk)}

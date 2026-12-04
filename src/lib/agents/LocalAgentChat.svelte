@@ -16,6 +16,13 @@
 
   let transcript = $state<HTMLDivElement>();
   let follow = true;
+  let highlighted=$state('');
+  export async function showOriginal(id:string){
+    follow=false;await tick();
+    const node=[...transcript?.querySelectorAll<HTMLElement>('[data-agent-id]')??[]].find(n=>n.dataset.agentId===id);
+    if(node&&transcript)transcript.scrollTo({top:transcript.scrollTop+node.getBoundingClientRect().top-transcript.getBoundingClientRect().top-(transcript.clientHeight-node.offsetHeight)/2,behavior:'smooth'});highlighted=id;
+    setTimeout(()=>{if(highlighted===id)highlighted='';},1800);
+  }
   const canSend = $derived(ready && !blocked && !!draft.trim());
   const time = (timestamp: number) => new Date(timestamp).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
 
@@ -57,13 +64,13 @@
 <div class="message-scroll" bind:this={transcript} role="log" aria-label={$i18n.text('ИИ-чат')}
   onscroll={event => { const el = event.currentTarget; follow = el.scrollHeight - el.clientHeight - el.scrollTop < 64; }}>
   {#each messages as message (message.id)}
-    <MessageCard outgoing={message.role === 'user'} preview={message.content}>
+    <div data-agent-id={message.id} class:search-highlight={highlighted===message.id}><MessageCard outgoing={message.role === 'user'} preview={message.content}>
       <div class="message-header">
         <strong class="message-author">{$i18n.text(message.role === 'user' ? 'Вы' : 'ИИ')}</strong>
         <time datetime={new Date(message.timestamp).toISOString()}>{time(message.timestamp)}</time>
       </div>
       <MessageText text={message.content} />
-    </MessageCard>
+    </MessageCard></div>
   {:else}
     {#if ready}<p class="empty">{$i18n.text('Напишите сообщение, чтобы начать диалог с ИИ.')}</p>{/if}
   {/each}
@@ -103,6 +110,7 @@
 {/if}
 
 <style>
+  .search-highlight{outline:2px solid var(--accent);border-radius:14px}
   .title { display:grid; flex:1; min-width:0; }
   .model-picker { min-width:0; max-width:100%; justify-self:start; text-overflow:ellipsis; font-size:13px; padding:3px 6px; }
   .title small, .empty, .status-row { color:var(--muted); font-size:13px; }

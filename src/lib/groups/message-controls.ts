@@ -11,6 +11,6 @@ export function groupMessageControls(room:GroupRoom,entry:GroupEntry,self:string
     peers.some(peer=>!peer.received&&['expired','canceled','finished'].includes((entry.file?peer.fileNode:peer.cardNode)??''));
   return {received,stored,total,terminal,
     stop:!entry.hidden&&!entry.transferStopped&&phase!=='canceling'&&(own&&total>0||!own&&!!entry.file&&!ready&&!entry.fileReady&&!entry.fileNode),
-    retry:!entry.hidden&&phase!=='canceling'&&(own&&received<total&&(!!entry.transferStopped||terminal||received+stored<total)||!own&&!!entry.file&&!ready&&!entry.fileReady&&!entry.fileNode),
+    retry:!entry.restoredFromBackup&&!entry.hidden&&phase!=='canceling'&&(own&&received<total&&(!!entry.transferStopped||terminal||received+stored<total)||!own&&!!entry.file&&!ready&&!entry.fileReady&&!entry.fileNode),
   };
 }

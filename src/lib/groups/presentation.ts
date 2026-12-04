@@ -6,7 +6,7 @@ import { transferPercent, type FileProgress } from '$lib/chat/transfer-progress'
 export type GroupDeliveryPhase = 'searching' | 'sending' | 'canceling';
 
 export function groupChatEntry(entry: GroupEntry, self: string, ready = false): ChatEntry {
-  return { id:entry.id, from:entry.from, text:entry.text, timestamp:entry.sentAt ?? 0,
+  return { ...(entry.restoredFromBackup ? {restoredFromBackup:true} : {}), id:entry.id, from:entry.from, text:entry.text, timestamp:entry.sentAt ?? 0,
     direction:entry.from === self ? 'outgoing' : 'incoming', ...(entry.file ? {
       file:entry.file, fileStatus:ready || entry.fileReady || entry.fileNode ? 'ready' : 'offered',
     } : {}) };
@@ -46,6 +46,7 @@ export function groupTransferEntry(room: GroupRoom, entry: GroupEntry, self: str
 export function groupDelivery(room: GroupRoom, entry: GroupEntry, self: string, ready = false,
   activity?: GroupDeliveryPhase, searching?: ReadonlySet<string>,now=Date.now(),progress?:FileProgress): { status:MessageStatus; count?: string } {
   const message = groupChatEntry(entry, self, ready);
+  if(entry.restoredFromBackup)return {status:messageStatus(message)};
   if(entry.transferStopped&&entry.from!==self&&message.fileStatus!=='ready')return {status:messageStatus({...message,fileStatus:'canceled'})};
   if (entry.from !== self) return { status:messageStatus(progress && !progress.uploading && message.fileStatus !== 'ready'
     ? {...message,fileStatus:'receiving',fileProgress:progress.bytes} : message) };
