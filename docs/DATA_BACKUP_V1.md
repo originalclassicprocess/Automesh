@@ -6,7 +6,7 @@ device stage is described in [DEVICE_REPLICATION_STAGE.md](DEVICE_REPLICATION_ST
 
 ## User workflow
 
-Settings → Security → Backups offers three explicit choices:
+Settings → Backups offers three explicit choices:
 
 - Full: account recovery phrase, verified profile registry, all locally stored profile histories and referenced media. Existing `AMFULL01` remains unchanged/readable.
 - Data only: contacts, history, portable settings, avatars and available referenced media for the **active profile only**. Other profiles are excluded; export them separately or choose Full.
@@ -27,6 +27,11 @@ Data recovery: first unlock/recover the corresponding identity normally, open th
 - Knowing the archive password reveals its historical data but does not authorize account login, device enrollment, node administration or issuance of new messages. The exporter/receiver must already be trusted; this cannot protect an unlocked compromised browser or OS.
 
 The current memory/size limit remains explicit. Streaming multi-volume archives, deterministic non-empty history merge, linked-device data backup and continuous sync are separate later stages.
+
+Legacy data-only exports exclude groups and AI. The 0.5.45 selection manifest
+explicitly enables selected AI history and read-only group history, without MLS
+private state or account access. Referenced bytes follow the selected file types.
+A data-only verification does not reset a full-account backup reminder.
 
 ## Verification
 

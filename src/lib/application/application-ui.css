@@ -299,3 +299,7 @@ select:not([multiple]):not([size]):open { background-size:10px 1.5px,0 0; }
 .message-image img { animation:automesh-image-reveal 180ms ease-out; }
 @keyframes automesh-image-reveal { from { opacity:.35; } to { opacity:1; } }
 @media(prefers-reduced-motion:reduce) { .message-image img { animation:none; } }
+
+.backup-reminder {display:flex;flex-wrap:wrap;align-items:center;gap:8px;padding:10px;border:1px solid var(--warning);border-radius:12px;margin:8px 0;font-size:13px}.backup-reminder button{min-height:44px}
+
+.backup-actions{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,180px),1fr));gap:8px;margin:12px 0}.backup-actions button{min-height:48px;min-width:0;white-space:normal}

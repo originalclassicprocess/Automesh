@@ -65,6 +65,7 @@
   function scrollState(){if(!history)return;nearBottom=history.scrollHeight-history.scrollTop-history.clientHeight<90;onBottom(nearBottom);const items=[...history.querySelectorAll<HTMLElement>('[data-native-id]')];jumpVisible=items.filter(item=>item.offsetTop+item.offsetHeight>history!.scrollTop+history!.clientHeight).length>=12;}
   function bottom(smooth=true){if(!history)return;history.scrollTo({top:history.scrollHeight,behavior:smooth?'smooth':'instant'});nearBottom=true;jumpVisible=false;onBottom(true);}
   function watchHistory(node:HTMLDivElement){const observer=new ResizeObserver(()=>{if(nearBottom&&!search)bottom(false);});observer.observe(node);return{destroy(){observer.disconnect();}};}
+  export function showOriginal(id:string){jump(id);}
   function jump(id:string){const item=[...history?.querySelectorAll<HTMLElement>('[data-native-id]')??[]].find(n=>n.dataset.nativeId===id);if(!item){notice='Исходное сообщение удалено или отсутствует на этом устройстве.';return;}nearBottom=false;history?.scrollTo({top:item.offsetTop-((history.clientHeight-item.offsetHeight)/2),behavior:'smooth'});highlighted=id;setTimeout(()=>{if(highlighted===id)highlighted='';},1800);}
   function toggleSearch(){if(!search){searchPosition=history?.scrollTop??0;search=true;}else{search=false;void tick().then(()=>{history?.scrollTo({top:searchPosition});scrollState();});}}
   function select(id:string){if(working)return;chosen=chosen.includes(id)?chosen.filter(k=>k!==id):[...chosen,id];}

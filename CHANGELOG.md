@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.5.45 — backup selection, restore and global search (2026-12-04)
+
+Three backup actions, real content selection, read-only group history archives,
+verified section states and safe restore previews; global local-profile search.
+No cloud or automatic backup creation. See docs/RELEASE_0_5_45.md.
+
+
 ## 0.5.13 — chat navigation, preparation and message updates (2026-11-19)
 
 Stable media-aware scrolling, compact new-message counts, touch selection, local

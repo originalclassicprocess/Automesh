@@ -4,6 +4,9 @@ import { libraryFileId, imageKind } from '$lib/chat/media-library';
 import { sha256Hex } from '$lib/chat/file-transfer';
 import { accountIdFromPublicKey } from '$lib/addressing/account-id.js';
 import { profileRegistrySnapshot, type ProfileRegistry } from '$lib/core/profiles';
+import { groupFileStorageId } from '$lib/groups/attachments';
+import type { GroupRoom } from '$lib/groups/storage';
+import { scopeIncludesFile } from './selection';
 import { normalizeNetworkSettings } from '$lib/transport/network-settings';
 
 // No compression or executable archive paths. Bounded binary payload with an
@@ -38,7 +41,10 @@ export function referencedBackupFiles(data: LocalChatData): Map<string, { size: 
     result.set(id,value);
   };
   for (const peer of data.chats.order) for (const message of data.chats.byPeer[peer].messages) {
-    if (message.file && !message.fileDeleted && !message.details?.ephemeral) reference(message.mediaRef?libraryFileId(message.mediaRef):`${peer}:${message.file.id}`, { size: message.file.size, hash: message.file.sha256 });
+    if (message.file && !message.fileDeleted && !message.details?.ephemeral && scopeIncludesFile(data.backupScope,message.file.mime)) reference(message.mediaRef?libraryFileId(message.mediaRef):`${peer}:${message.file.id}`, { size: message.file.size, hash: message.file.sha256 });
+  }
+  for (const room of data.experimentalGroups ?? []) for (const entry of room.entries) {
+    if (entry.file && !entry.hidden && scopeIncludesFile(data.backupScope,entry.file.mime)) reference(groupFileStorageId(room.id, entry.hash), { size:entry.file.size, hash:entry.file.sha256 });
   }
   for (const asset of data.mediaLibrary?.assets ?? []) reference(libraryFileId(asset.id), { size: asset.size, hash: asset.hash });
   return result;
@@ -47,7 +53,7 @@ export function referencedBackupFiles(data: LocalChatData): Map<string, { size: 
 // Archive user data/settings, never prekeys, relay credentials or pending jobs.
 export function portableChatData(value: LocalChatData): LocalChatData {
   const { offlineState: _offline, courierState: _courier, radioState: _radio, notifications: _notifications,
-    experimentalGroups: _groups, ...rest } = normalizeLocalChatData(value);
+    backupDashboard: _dashboard, experimentalGroups: groups, ...rest } = normalizeLocalChatData(value);
   for (const peer of rest.chats.order) rest.chats.byPeer[peer].messages = rest.chats.byPeer[peer].messages.filter(message => !message.details?.ephemeral && !message.details?.ephemeralOpened);
   for (const peer of rest.chats.order) for (const message of rest.chats.byPeer[peer].messages) {
     delete message.deviceCopies; delete message.deviceCopyDelivery;
@@ -55,12 +61,27 @@ export function portableChatData(value: LocalChatData): LocalChatData {
     delete message.radioSuppressed;
     delete message.radioNoticeDismissed;
   }
+  const data:LocalChatData = rest;
+  if (groups?.length) data.experimentalGroups = groups.map(portableGroup);
   // Retain public node references, not their receiving keys/jobs/authorization.
   const known = [...(rest.networkSettings?.managedNodes ?? [])];
   for (const node of [_offline?.node, _courier?.node]) if (node && !known.some(n => n.nodeId === node.nodeId && n.url === node.url))
     known.push({ url: node.url, nodeId: node.nodeId, name: 'Нода доставки' });
   if (known.length) rest.networkSettings = normalizeNetworkSettings({ ...rest.networkSettings, managedNodes: known });
-  return rest;
+  return data;
+}
+
+// Export group state only inside the password-encrypted FULL archive.
+// Application restore gates it read-only until the authenticated key update.
+// Restoring never resumes a cloned sender or old delivery queues.
+function portableGroup(room: GroupRoom): GroupRoom {
+  const { draft:_draft, keys:_keys, welcome:_welcome, offer:_offer, plan:_plan, repair:_repair, repairing:_repairing, recovery:_recovery, leaving:_leaving, leaves:_leaves, ...rest } = room;
+  const entries = (room.entries ?? []).map(entry => {
+    const { nodeFile:_nodeFile, nodeSeal:_seal, nodeStorage:_storage, nodeStatus:_nodeStatus, nodeFileStatus:_nodeFiles, fileNode:_fileNode, fileRequested:_requested, route:_route, ...history } = entry;
+    return history;
+  });
+  if(room.departed||room.leaving){const {mls:_mls,pastStates:_past,...history}=rest;return {...history,departed:room.departed??room.leaving!.by,keys:{},entries};}
+  return { ...rest, keys:{}, entries, ...(room.mls ? {receiveOnly:true,restorePending:true} : {}) };
 }
 
 export function disposeFullBackup(full: FullBackupContents | undefined): void {
@@ -85,6 +106,13 @@ export async function validateBackupProfiles(profiles: BackupProfile[], allowed:
     for (const peer of data.chats.order) for (const message of data.chats.byPeer[peer].messages) {
       if (++summary.messages > 100000 || message.from !== (message.direction === 'incoming' ? peer : profile.accountId)) invalid();
     }
+    for (const room of data.experimentalGroups ?? []) {
+      if (!room.members.includes(profile.accountId) && room.departed !== profile.accountId) invalid();
+      summary.messages += room.entries.filter(e=>!e.hidden).length;
+      if (summary.messages > 100000) invalid();
+    }
+    summary.messages+=(data.localAgentHistory?.length??0)+(data.meshtastic?.channels.reduce((n,c)=>n+c.messages.length,0)??0);
+    if(summary.messages>100000)invalid();
     const referenced = referencedBackupFiles(data);
     for (const [id, expected] of referenced) {
       const file = profile.files.get(id);
@@ -197,5 +225,13 @@ export function restoredChatData(profile: BackupProfile): LocalChatData {
       message.fileAccepted = false; message.fileProgress = profile.files.get(`${peer}:${message.file.id}`)?.length ?? 0;
     }
   }
+  for (const room of data.experimentalGroups ?? []) {
+    if (room.mls) { room.receiveOnly = true; room.restorePending = true; }
+    for (const entry of [...room.entries, ...(room.actions ?? [])]) {
+      entry.transferStopped = true; entry.restoredFromBackup = true; delete entry.unread;
+      if (entry.file) entry.fileReady = profile.files.has(groupFileStorageId(room.id,entry.hash)) ? true : undefined;
+    }
+  }
+  delete data.backupScope;
   return data;
 }

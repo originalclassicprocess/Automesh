@@ -24,7 +24,13 @@ import { normalizeNotifications, type NotificationState } from '$lib/notificatio
 import { restoreGroups, type GroupRooms } from '$lib/groups/storage';
 import { normalizeChatListPreferences, type ChatListPreferences } from './chat-list-preferences';
 
+import { normalizeBackupDashboard, type BackupDashboardState } from '$lib/backup/dashboard';
+
+import { normalizeBackupScope, type BackupScope } from '$lib/backup/selection';
+
 export type LocalChatData = {
+  backupScope?:BackupScope;
+  backupDashboard?: BackupDashboardState;
   chatList?: ChatListPreferences;
   experimentalGroups?: GroupRooms;
   agentSettings?:AgentSettings;
@@ -287,6 +293,8 @@ function cleanData(value: unknown): LocalChatData {
     }
   }
   return {
+    ...(normalizeBackupScope(raw.backupScope) ? {backupScope:normalizeBackupScope(raw.backupScope)} : {}),
+    ...(raw.backupDashboard !== undefined ? { backupDashboard: normalizeBackupDashboard(raw.backupDashboard) } : {}),
     ...(raw.deviceSettings !== undefined ? { deviceSettings: normalizeDeviceSettings(raw.deviceSettings) } : {}),
     ...(raw.chatList !== undefined ? { chatList: normalizeChatListPreferences(raw.chatList) } : {}),
     ...(raw.experimentalGroups !== undefined ? { experimentalGroups: restoreGroups(raw.experimentalGroups) } : {}),

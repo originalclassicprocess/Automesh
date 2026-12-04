@@ -1,7 +1,8 @@
+import { groupHistory, normalizeBackupScope } from './selection';
 import { isValidAccountId } from '$lib/addressing/bech32m.js';
 import { normalizeLocalChatData, type LocalChatData } from '$lib/chat/local-store';
 import { sha256Hex } from '$lib/chat/file-transfer';
-import { MAX_FULL_BACKUP_BYTES, validateBackupProfiles, disposeFullBackup,
+import { MAX_FULL_BACKUP_BYTES, referencedBackupFiles, validateBackupProfiles, disposeFullBackup,
   type BackupProfile, type FullBackupContents } from './full-backup';
 
 // Independent data format: never calls the identity/seed backup serializer.
@@ -15,14 +16,21 @@ const exact = (value: unknown, names: string[]): value is Record<string, any> =>
   !Array.isArray(value) && Object.keys(value).sort().join(',') === [...names].sort().join(',');
 const DATA_FIELDS = ['selfNickname', 'selfAvatar', 'peerAvatars', 'selfLinks', 'peerLinks', 'mediaLibrary', 'readReceiptsEnabled',
   'autoLockMinutes', 'autoReceiveFilesEnabled', 'autoPlayVideoEnabled', 'cleanImageMetadataEnabled',
-  'allowForwardAttribution', 'peerReadPreferences', 'aliases', 'declaredNames', 'peerPublicKeys', 'chats', 'meshtastic'] as const;
+  'backupScope','experimentalGroups','localAgentHistory','chatList','allowForwardAttribution', 'peerReadPreferences', 'aliases', 'declaredNames', 'peerPublicKeys', 'chats', 'meshtastic'] as const;
 export type DataBackupContents = FullBackupContents & { accountId: string };
 
 // Explicit allowlist, not "remove seed": prevents new credential fields from
 // silently entering this format as the application grows.
 export function dataOnlyChatData(input: LocalChatData): LocalChatData {
   const normalized = normalizeLocalChatData(input), result: Record<string, unknown> = {};
-  for (const field of DATA_FIELDS) if (normalized[field] !== undefined) result[field] = normalized[field];
+  for (const field of DATA_FIELDS) if (!['backupScope','experimentalGroups','localAgentHistory','chatList'].includes(field) && normalized[field] !== undefined) result[field] = normalized[field];
+  const scope=normalizeBackupScope(normalized.backupScope);
+  if(scope){
+    result.backupScope=scope;
+    if(scope.sections.includes('groups')||scope.sections.includes('files'))result.experimentalGroups=normalized.experimentalGroups?.map(groupHistory);
+    if(scope.sections.includes('ai'))result.localAgentHistory=normalized.localAgentHistory;
+    if(scope.sections.includes('settings'))result.chatList=normalized.chatList;
+  }
   const data = result as LocalChatData;
   for (const peer of data.chats.order) {
     const conversation = data.chats.byPeer[peer];
@@ -59,6 +67,8 @@ export async function createDataBackup(options: { accountId: string; password: s
   const guard = options.guard ?? (() => {}); guard();
   if (!isValidAccountId(options.accountId) || options.profile.accountId !== options.accountId) throw new Error('backup_wrong_account');
   const profile = { ...options.profile, data: dataOnlyChatData(options.profile.data) };
+  const referenced = referencedBackupFiles(profile.data);
+  profile.files = new Map([...profile.files].filter(([id])=>referenced.has(id)));
   const summary = await validateBackupProfiles([profile], new Set([options.accountId]), guard);
   profile.data = dataOnlyChatData(profile.data);
   const files = [];

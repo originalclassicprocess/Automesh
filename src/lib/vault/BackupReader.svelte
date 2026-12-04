@@ -49,7 +49,7 @@
     } catch (cause) {
       if (work === token) error = cause instanceof Error && cause.message === 'backup_wrong_account'
         ? 'Это резервная копия другого аккаунта.' : cause instanceof Error && cause.message === 'backup_data_only'
-        ? 'В этой копии нет сида. Сначала восстановите доступ сидом или файлом доступа, затем откройте нужный профиль → Безопасность → Резервные копии → Только данные.'
+        ? 'В этой копии нет сида. Сначала восстановите доступ сидом или файлом доступа, затем откройте нужный профиль → Резервные копии → Только данные.'
         : 'Не удалось открыть файл. Проверьте пароль и выберите неповреждённую резервную копию Automesh.';
     } finally { backup?.seed.fill(0); disposeFullBackup(backup?.full); if (work === token) busy = false; }
   }

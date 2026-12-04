@@ -165,7 +165,7 @@
   const recovering = $derived(!!room.receiveOnly || !!room.repair);
   const updatingKeys = $derived(!!room.plan && !room.plan.key);
   const draftBytes = $derived(new TextEncoder().encode(draft.trim()).length);
-  const canCompose = $derived(!busy && !blocked && !updatingKeys && !room.receiveOnly && !room.repair && !voiceBusy);
+  const canCompose = $derived(!busy && !blocked && !updatingKeys && !room.historyOnly && !room.receiveOnly && !room.repair && !voiceBusy);
   const canSend = $derived(canCompose && (draftBytes > 0 || attachments.length > 0) && draftBytes <= GROUP_TEXT_BYTES);
   const foldNickname = (value: string) => value.normalize('NFKC').toLocaleLowerCase();
   const mentionCandidates = $derived.by(() => {
@@ -210,7 +210,7 @@
   }
   const searchable = $derived(searchOpen ? timeline.map(entry => ({ ...groupChatEntry(entry, self), details:entry.file?.details })) : []);
   const selectedEntries = $derived(timeline.filter(entry => selected.includes(entry.id)));
-  const readyFile = (entry: GroupEntry) => !!(entry.fileReady || entry.fileNode || localFiles.has(entry.hash) || entry.from === self);
+  const readyFile = (entry: GroupEntry) => !!(entry.fileReady || entry.fileNode || localFiles.has(entry.hash) || entry.from === self && !entry.restoredFromBackup);
   const canUseFile = (entry: GroupEntry) => !entry.file || readyFile(entry);
   const attachmentEntries=$derived(timeline.map(entry=>({...groupChatEntry(entry,self,readyFile(entry)),details:entry.file?.details})));
   const gallery = $derived(timeline.filter(entry => {
@@ -638,13 +638,13 @@
   <div class="chat-heading-actions">
   <div class="chat-heading-secondary">
   {#if notificationControls}{@render notificationControls()}{/if}
-  {#if !links}
+  {#if !links && !room.historyOnly}
     <button type="button" class="select-messages-button" onclick={direct} disabled={blocked}
       title={$i18n.text('Прямое подключение')} aria-label={$i18n.text('Прямое подключение')}><ChatIcon name="qr" /></button>
   {/if}
   </div>
   <div class="chat-heading-primary">
-  {#if room.mls}
+  {#if room.mls || room.historyOnly}
     <button type="button" class="select-messages-button" bind:this={searchButton} onclick={toggleSearch} aria-expanded={searchOpen} disabled={blocked || selecting}
       aria-label={$i18n.text('Поиск в чате')} title={$i18n.text('Поиск по тексту или дате')}><ChatIcon name="search" /></button>
     <button type="button" class="select-messages-button" onclick={() => selecting ? exitSelection() : beginSelection()}
@@ -687,7 +687,7 @@
     role="log" aria-label={$i18n.text('Переписка группы')}
     onwheel={event => { reviewHistory(); if (event.deltaY < 0 && transcript && transcript.scrollTop < 80) void loadOlder(); }}
     onpointerdown={reviewHistory}>
-    {#if room.mls}
+    {#if room.mls || room.historyOnly}
       {#if historyOffset}
         <button type="button" class="load-history" disabled={loadingHistory} onclick={() => void loadOlder()}>{$i18n.text('Загрузить предыдущие сообщения')}</button>
       {/if}
@@ -800,7 +800,7 @@
           <p>{name(room.owner)} · {$i18n.text('Приглашение в закрытую группу')}</p>
           <button type="button" class="primary" disabled={busy || blocked} onclick={() => void act(accept)}>{$i18n.text('Вступить в группу')}</button>
         {/if}
-        {#if !links}<p class="empty">{$i18n.text('Для поиска участников нужен общий сигналинг или прямое подключение по QR.')}</p>{/if}
+        {#if !links && !room.historyOnly}<p class="empty">{$i18n.text('Для поиска участников нужен общий сигналинг или прямое подключение по QR.')}</p>{/if}
       </div>
     {/if}
   </div>
@@ -824,8 +824,10 @@
 
 {#if copyFailed}<p role="alert">{$i18n.text('Браузер не разрешил копирование. Можно выделить текст вручную.')}</p>{/if}
 {#if failed && !membersOpen}<p role="alert">{$i18n.text('Действие с группой не выполнено. Проверьте подключение и попробуйте снова.')}</p>{/if}
-{#if room.mls}
-  {#if recovering}
+{#if room.mls || room.historyOnly}
+  {#if room.historyOnly}
+    <small class="membership-status">{$i18n.text('История из копии. Для общения восстановите участие в группе отдельно.')}</small>
+  {:else if recovering}
     <small class="membership-status" role="status">{$i18n.text("Восстанавливаем безопасное подключение к группе. Отправка станет доступна после обновления ключей.")}</small>
   {:else if updatingKeys}
     <small class="membership-status" role="status">{$i18n.text('Получаем обновление ключей группы. Пока можно набрать сообщение.')}</small>
@@ -1084,7 +1086,7 @@
           </form>
         {/if}
       {/if}
-      <button type="button" disabled={busy || blocked || owner && !!room.plan} onclick={() => confirm('leave')}>{$i18n.text('Выйти из группы')}</button>
+      <button type="button" disabled={busy || blocked || !!room.historyOnly || owner && !!room.plan} onclick={() => confirm('leave')}>{$i18n.text('Выйти из группы')}</button>
     {/if}
     {#if failed}<p role="alert">{$i18n.text('Действие с группой не выполнено. Проверьте подключение и попробуйте снова.')}</p>{/if}
   </CompactDialog>

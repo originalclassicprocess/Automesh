@@ -211,6 +211,7 @@ export class GroupController {
   prepareRecovery(){return this.run(async()=>{
     const key=this.port.recoveryKey?.();if(!key)return;
     for(let room of [...this.port.rooms()]){
+      if(room.historyOnly)continue;
       await this.repairSavedInside(room.id);room=this.room(room.id)!;
       if(room.restorePending&&room.receiveOnly&&room.owner===this.port.self&&!room.plan&&room.members.every(peer=>peer===this.port.self||room.stateCapable?.[peer])){
         await this.membership.rotate({...room,receiveOnly:undefined,restorePending:undefined});room=this.room(room.id)!;
@@ -320,6 +321,7 @@ export class GroupController {
   }
   async receiveRecovery(value:unknown){
     const archive=parseGroupArchive(value);if(!archive||!archive.body.members.includes(this.port.self)||!this.port.active())return;
+    if(this.port.rooms().some(r=>r.id===archive.body.group&&r.historyOnly))return;
     await verifyCourier(archive,'group-state',archive.body.from);
     let room=this.room(archive.body.group);
     if(archive.body.kind==='roster'){
@@ -485,13 +487,14 @@ export class GroupController {
   }
 
   leave(id: string, successor?: string, forget = false) {
+    if(this.room(id)?.historyOnly&&forget)return this.run(async()=>{await this.port.save(this.port.rooms().filter(r=>r.id!==id),undefined,id);});
     return this.changeMembership(id, room => this.membership.leave(room, successor, forget));
   }
 
   private changeMembership(id: string, action: (room: GroupRoom) => Promise<void>) {
     return this.run(async () => {
       const room = this.room(id);
-      if (!room || room.departed) throw new Error('group_change_unavailable');
+      if (!room || room.historyOnly || room.departed) throw new Error('group_change_unavailable');
       await action(await this.signedWelcome(room));
     });
   }
@@ -499,6 +502,7 @@ export class GroupController {
   resumeMembership() {
     return this.run(async () => {
       for (const room of this.port.rooms()) {
+        if(room.historyOnly)continue;
         if (room.plan || room.leaves?.length) {
           if(!room.receiveOnly||room.leaving)await this.membership.resume(room).catch(() => {});
         }
@@ -593,7 +597,14 @@ export class GroupController {
     });
   }
 
-  readFile(group: string, hash: string) {
+  async readFile(group: string, hash: string) {
+    if(!this.port.active())return null;
+    const room=this.room(group),entry=room?.entries.find(e=>e.hash===hash&&!e.hidden);
+    if(room?.historyOnly&&entry?.file&&this.port.files){
+      const bytes=await this.port.files.read(group,hash);
+      if(bytes&&bytes.length===entry.file.size&&await sha256Hex(bytes)===entry.file.sha256)return bytes;
+      bytes?.fill(0);return null;
+    }
     return this.attachments?.read(group, hash) ?? Promise.resolve(null);
   }
 
@@ -893,7 +904,7 @@ export class GroupController {
 
   private async hello(room: GroupRoom, peer: string, repeatWelcome = false) {
     const key = `${room.id}:${peer}`;
-    if (room.departed) return;
+    if (room.departed || room.historyOnly) return;
     const phase = `${key}:${epochOf(room)}:${repeatWelcome ? 'repeat-welcome' : room.mls ? 'active' : room.draft ? 'accepted' : 'invited'}`;
     if (this.hellos.has(phase)) return;
     this.hellos.add(phase);
@@ -1063,7 +1074,7 @@ export class GroupController {
 
   peerOnline(peer: string) {
     for (const room of this.port.rooms()) {
-      if (groupPeers(room, this.port.self).includes(peer)) void this.hello(room, peer);
+      if (!room.historyOnly && groupPeers(room, this.port.self).includes(peer)) void this.hello(room, peer);
     }
   }
 
@@ -1184,6 +1195,7 @@ export class GroupController {
 
   receive(peer: string, value: unknown, node?: string, ownArchive=false): Promise<void | true> {
     const frame = parseGroupFrame(value);
+    if (frame && 'group' in frame && this.port.rooms().some(r=>r.id===frame.group&&r.historyOnly)) return Promise.resolve();
     if (!frame || !this.port.allowed(peer) || peer === this.port.self&&!ownArchive) return Promise.resolve();
     if(ownArchive&&peer===this.port.self&&!(isMembershipFrame(frame)||frame.type==='appearance'||frame.type==='sync'||frame.type==='settings-notice'))return Promise.resolve();
     if(frame.type==='state-archive')return this.receiveRecovery(frame.value).then(()=>this.replayRecovery()).catch(()=>{});
