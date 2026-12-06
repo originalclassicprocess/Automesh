@@ -26,7 +26,7 @@
       {#if pinned}<span aria-label={$i18n.text('Чат закреплён')} role="img">⌖</span>{/if}
       {#if conversation.unread > 0}<span class="row-unread" aria-label={$i18n("m_fe510dbd63e0", {v0: (conversation.unread)})}>{conversation.unread > 99 ? '99+' : conversation.unread}</span>{/if}
     </span>
-    <span class="chat-preview">{radio?.preview||conversationPreview(conversation,$i18n.text)}</span>
+    <span class="chat-preview">{radio?.preview||conversationPreview(conversation,$i18n.text,name)}</span>
     {#if contactLabel}<span class="contact-label">{$i18n.text(contactLabel)}</span>{/if}
     {#if radio}{#if radio.status}<span class="contact-label">{$i18n.text(radio.status)}</span>{/if}{:else}<ChatActivity messages={conversation.messages} compact />{/if}
   </span>

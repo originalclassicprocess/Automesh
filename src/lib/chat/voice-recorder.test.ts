@@ -79,3 +79,9 @@ describe('voice recording lifecycle', () => {
     expect(f.voice.state.phase).toBe('idle'); expect(f.voice.state.notice?.durationMs).toBe(0); f.finish(); expect(f.clip).not.toHaveBeenCalled(); expect(vi.getTimerCount()).toBe(0); f.voice.dispose();
   });
 });
+
+it('freezes duration at stop and keeps measured waveform through preview retries',async()=>{
+ vi.useFakeTimers();const f=fixture();f.port.meter=()=>({sample:()=>.7,close:()=>{}});await f.voice.start();f.data();vi.advanceTimersByTime(2000);f.voice.stopForReview();f.finish();
+ expect(f.voice.previewInfo()).toEqual({duration:2,waveform:Array(8).fill(70)});vi.advanceTimersByTime(20000);
+ expect(f.voice.previewInfo().duration).toBe(2);await f.voice.sendPreview();expect(f.clip).toHaveBeenCalledWith(expect.any(Blob),'m4a',{duration:2,waveform:Array(8).fill(70)});f.voice.dispose();vi.useRealTimers();
+});

@@ -14,7 +14,7 @@ import type { IdentityProvider } from '$lib/identity/identity';
 import { buildP256PKCS8 } from '$lib/identity/pkcs8';
 import { bytesToHex } from '$lib/message/encoding';
 import { GROUP_KEY_GENERATIONS, GROUP_KEY_HISTORY, encodedMls, groupMembers, parseGroupProfile, uuid, type GroupCommit, type GroupLeave, type GroupOffer, type GroupPlan, type GroupProfile, type GroupProof, type GroupReady, type GroupReceipt } from './protocol';
-import { epochOf, groupPackRequest, groupFileOffer, groupPredecessors, groupTimestamp, validPost, type GroupEntry, type GroupKeyDraft, type GroupPost, type GroupRoom } from './storage';
+import { epochOf, groupVoice, groupPackRequest, groupFileOffer, groupPredecessors, groupTimestamp, validPost, type GroupEntry, type GroupKeyDraft, type GroupPost, type GroupRoom } from './storage';
 import { parseGroupMentions } from './mentions';
 import { parseGroupAction } from './actions';
 import { parseGroupFileKey } from './node-object';
@@ -402,7 +402,7 @@ export async function decryptGroupPost(room: GroupRoom, packet: string, hash: st
     const profile = profileProof && parseGroupProfile({ ...profileProof, by:post.from, publicKey:key });
     const packRequest = groupPackRequest(post.packRequest);
     if (packRequest && (!signedEpoch || !await verify(post.from,key,packRequestSignature,packRequestProof(room.id,epoch,post)))) throw Error('group_invalid_pack_request');
-    const entry = { id:post.id, from:post.from, text:post.text, sentAt, replyTo, packet, hash, epoch, audience,
+    const entry = { ...(groupVoice(file,post.voice)?{voice:groupVoice(file,post.voice)}:{}),id:post.id, from:post.from, text:post.text, sentAt, replyTo, packet, hash, epoch, audience,
       ...(packRequest ? {packRequest} : {}),
       ...(validContext && predecessors?.length ? { after:predecessors } : {}),
       ...(validContext && post.forwarded === true ? { forwarded:true as const } : {}),

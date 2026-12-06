@@ -7,7 +7,7 @@ export type GroupDeliveryPhase = 'searching' | 'sending' | 'canceling';
 
 export function groupChatEntry(entry: GroupEntry, self: string, ready = false): ChatEntry {
   return { ...(entry.restoredFromBackup ? {restoredFromBackup:true} : {}), id:entry.id, from:entry.from, text:entry.text, timestamp:entry.sentAt ?? 0,
-    direction:entry.from === self ? 'outgoing' : 'incoming', ...(entry.file ? {
+    ...(entry.voice?{details:{voice:entry.voice}}:{}),direction:entry.from === self ? 'outgoing' : 'incoming', ...(entry.file ? {
       file:entry.file, fileStatus:ready || entry.fileReady || entry.fileNode ? 'ready' : 'offered',
     } : {}) };
 }

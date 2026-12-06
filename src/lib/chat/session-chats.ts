@@ -31,6 +31,7 @@ export type ChatEntry = {
   radioSuppressed?: boolean;
   radioNoticeDismissed?: boolean;
   // Current worker activity only; never restore a live transfer from history.
+  fileRoute?:'direct'|'node';
   courierStage?: 'preparing' | 'uploading' | 'retrying';
   nodeQueue?: 'canceling' | 'canceled' | 'expired';
   nodeQueueDismissed?: boolean;
@@ -83,7 +84,7 @@ export function saveChats(state: SessionChats): SavedChats {
   for (const peer of state.order) {
     const conversation = state.byPeer[peer];
     if (conversation) byPeer[peer] = {
-      messages: conversation.messages.map(({courierStage:_,...message})=>message), contact: conversation.contact, blockedFrom: conversation.blockedFrom,
+      messages: conversation.messages.map(({courierStage:_,fileRoute:__,...message})=>message), contact: conversation.contact, blockedFrom: conversation.blockedFrom,
       ...(conversation.deletedIds ? { deletedIds: conversation.deletedIds } : {}),
     };
   }
@@ -98,7 +99,7 @@ export function restoreChats(saved: SavedChats): SessionChats {
     state = updateConversation(state, peer, (conversation) => {
       const messages = saved.byPeer[peer].messages.map((message) => ({
         ...message,
-        courierStage: undefined,
+        courierStage: undefined,fileRoute:undefined,
         delivery: message.delivery === 'sending' || (message.direction === 'outgoing' && message.file && !message.fileDeleted &&
           ['delivered', 'read'].includes(message.delivery ?? '') && !['ready', 'rejected', 'canceled'].includes(message.fileStatus ?? ''))
           ? 'queued' : message.delivery,

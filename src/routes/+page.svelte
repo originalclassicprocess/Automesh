@@ -337,7 +337,9 @@ import HistoryDivider from '$lib/chat/HistoryDivider.svelte';
 import {emptyNativeChannels,normalizeNativeChannels,syncNativeChannels,channelText,appendChannelMessage,appendChannelReaction,canReactToChannelMessage,channelMessageStatus,channelSignature,nativeChannelToken,nativeHistoryLimit,nativeMessageKey,nativeMessageStatus,removeNativeMessages,mergeNativeHistory,visibleNativeChannels,type ChannelMessage,type ChannelText,type ChannelStatus,type NativeChannel} from '$lib/radio/native-channels';
 import { radioError } from '$lib/radio/errors';
 import VoiceMessage from '$lib/chat/VoiceMessage.svelte';
-import InlineAudio from '$lib/chat/InlineAudio.svelte';
+import VoiceAudio from '$lib/chat/VoiceAudio.svelte';
+import AudioTrackButton from '$lib/chat/AudioTrackButton.svelte';
+import {isVoiceFile,voiceTitle} from '$lib/chat/voice-presentation';
 import InlineVideo from '$lib/chat/InlineVideo.svelte';
 import { automaticFileOffers, MAX_AUTO_FILE_BYTES, validateAttachmentBatch } from '$lib/chat/attachment-policy';
 
@@ -918,13 +920,16 @@ let galleryId = $state('');
 let galleryItems = $derived(galleryMedia.some(entry => entry.id === galleryId) ? galleryMedia :
   activeConversation?.messages.filter(entry => entry.id === galleryId && entry.file && mediaCanOpen(entry)) ?? []);
 let galleryIndex = $derived(galleryItems.findIndex((entry) => entry.id === galleryId));
-let audioTrack = $state<{ key: string; peer: string; id: string; load(id: string): Promise<{bytes:Uint8Array;mime:string}>; loadShareFile(id: string): Promise<File> } | null>(null);
-let audioControls = $state<{ dismissOverlay(): boolean }>();
-let audioQueue: AudioQueueTrack[] = $derived((audioTrack ? sessionChats.byPeer[audioTrack.peer]?.messages ?? [] : [])
-  .filter(message => isQueueAudio(message) && mediaCanOpen(message))
+let audioTrack = $state<{ key: string; kind:'chat'|'group'; peer: string; id: string; load(id: string): Promise<{bytes:Uint8Array;mime:string}>; loadShareFile(id: string): Promise<File> } | null>(null);
+let audioPlayback=$state({id:'',playing:false,loading:false});
+function audioStateChanged(state:typeof audioPlayback){audioPlayback=state;}
+let audioControls = $state<{ dismissOverlay(): boolean;togglePlayback():void }>();
+const audioEntries=$derived(audioTrack?.kind==='group'?(groupRooms.find(r=>r.id===audioTrack?.peer)?.entries??[]).filter(e=>!e.hidden&&!e.action&&(e.fileReady||e.fileNode||e.from===address&&!e.restoredFromBackup)).map(e=>groupChatEntry(e,address)):(audioTrack?sessionChats.byPeer[audioTrack.peer]?.messages??[]:[]));
+let audioQueue: AudioQueueTrack[] = $derived(audioEntries
+  .filter(message => isQueueAudio(message) && (audioTrack?.kind==='group'||mediaCanOpen(message)))
   .sort((a,b) => a.timestamp - b.timestamp)
   .map(message => ({ id: message.id, name: message.file!.name, size: message.file!.size, mime: message.file!.mime,
-    timestamp: message.timestamp, sender: message.from === address ? 'Вы' : contactName(message.from), senderAddress: message.from })));
+    timestamp: message.timestamp, sender: message.from === address ? $i18n.text('Вы') : contactName(message.from), senderAddress: message.from })));
 let imageUrls = $state<Record<string, string>>({});
 let imageErrors = $state<Record<string, boolean>>({});
 let selfNickname = $state('');
@@ -1053,7 +1058,7 @@ async function forwardGroupMessage(source: string, id: string, target: string) {
       const group = target.slice(6);
       const destination = groupRooms.find(room => room.id === group && groupVisible(room) && room.mls);
       if (!destination) throw Error('Чат изменился.');
-      const file = entry.file && bytes ? { name:entry.file.name, mime:entry.file.mime, details:entry.file.details, bytes } : undefined;
+      const file = entry.file && bytes ? { name:entry.file.name, mime:entry.file.mime, details:{...entry.file.details,...(entry.voice?{voice:entry.voice}:{})}, bytes } : undefined;
       await controller.send(group, entry.text, undefined, file, undefined, true);
       wakeGroupConnections(group);
       void notificationController?.tick(true);
@@ -1063,7 +1068,7 @@ async function forwardGroupMessage(source: string, id: string, target: string) {
     if (!target.startsWith('chat:')) throw Error('Чат изменился.');
     const peer = target.slice(5);
     if (sessionChats.byPeer[peer]?.contact !== 'accepted') throw Error('Сначала дождитесь принятия запроса или разблокируйте контакт.');
-    const details = forwardingDetails({ ...groupChatEntry(entry,address), details:{ media:entry.file?.details?.media,
+    const details = forwardingDetails({ ...groupChatEntry(entry,address), details:{ voice:entry.voice??entry.file?.details?.voice,media:entry.file?.details?.media,
       allowForwardAttribution:entry.from === address } }, { accountId:entry.from, nickname:groupContactName(room,entry.from) }, allowForwardAttribution, address);
     if (entry.file && bytes) await sendLibraryFile(new File([bytes as BlobPart],entry.file.name,{type:entry.file.mime}), details, peer, false);
     else await queueRichMessage(peer, entry.text, details);
@@ -1927,6 +1932,7 @@ function contactName(accountId: string): string {
 }
 
 function groupContactName(room: GroupRooms[number], accountId: string): string {
+  if(accountId===address)return selfNickname||$i18n.text('Вы');
   const profile = room.profiles?.[accountId];
   return profile ? profile.nickname || `${accountId.slice(0, 12)}…` : contactName(accountId);
 }
@@ -3824,15 +3830,33 @@ function playAudio(peer: string, id: string): void {
   if (navigationBusy() || screen !== 'account') return;
   const entry = sessionChats.byPeer[peer]?.messages.find(message => message.id === id);
   if (!entry?.file || !isQueueAudio(entry) || !mediaCanOpen(entry)) return;
-  if (audioTrack?.peer === peer && audioTrack.id === id) return;
+  if (audioTrack?.kind==='chat'&&audioTrack.peer === peer && audioTrack.id === id) {audioControls?.togglePlayback();return;}
   const key = `${address}:${peer}`;
   if (audioTrack?.key === key) audioTrack = { ...audioTrack, id };
-  else audioTrack = { key, peer, id, load: trackId => verifiedMedia(peer,trackId),
+  else audioTrack = { key, kind:'chat',peer, id, load: trackId => verifiedMedia(peer,trackId),
     loadShareFile: trackId => prepareMessageFile(peer,trackId,false) };
 }
+function playGroupAudio(group:string,id:string){
+  if(navigationBusy()||screen!=='account')return;
+  const room=groupRooms.find(r=>r.id===group),entry=room?.entries.find(e=>e.id===id&&!e.hidden&&!e.action);
+  if(!entry?.file||!isQueueAudio(groupChatEntry(entry,address)))return;
+  if(audioTrack?.kind==='group'&&audioTrack.peer===group&&audioTrack.id===id){audioControls?.togglePlayback();return;}
+  const key=`${address}:group:${group}`;
+  if(audioTrack?.key===key){audioTrack={...audioTrack,id};return;}
+  const file=async(trackId:string)=>{const entry=groupRooms.find(r=>r.id===group)?.entries.find(e=>e.id===trackId&&!e.hidden);if(!entry?.file)throw Error('group_file_unavailable');const bytes=await groupController?.readFile(group,entry.hash);if(!bytes)throw Error('group_file_unavailable');return {bytes,mime:entry.file.mime,name:entry.file.name};};
+  audioTrack={key,kind:'group',peer:group,id,load:file,loadShareFile:async trackId=>{const f=await file(trackId);return new File([f.bytes as BlobPart],f.name,{type:f.mime});}};
+}
+function selectAudio(id:string){if(audioTrack?.kind==='group')playGroupAudio(audioTrack.peer,id);else if(audioTrack)playAudio(audioTrack.peer,id);}
 async function audioQueueAction(id: string, action: 'download' | 'forward' | 'show-in-chat'): Promise<void> {
   const track = audioTrack, generation = authGeneration;
   if (!track || navigationBusy()) return;
+  if(track.kind==='group'){
+    const room=groupRooms.find(r=>r.id===track.peer),entry=room?.entries.find(e=>e.id===id&&!e.hidden);
+    if(!entry)return;
+    if(action==='download'){const file=await track.loadShareFile(id);if(generation===authGeneration)saveDownload(file,file.name);return;}
+    changeAccountView('chats');openGroupChat(track.peer);await tick();if(generation!==authGeneration||selectedGroupId!==track.peer)return;
+    await groupChat?.showOriginal(id,'instant');if(action==='forward')openGroupForward(room!,[entry]);return;
+  }
   const peer = track.peer, message = sessionChats.byPeer[peer]?.messages.find(entry => entry.id === id && mediaCanOpen(entry));
   if (!message) return;
   if (action === 'download') { downloadMessage(peer,message); return; }
@@ -3842,14 +3866,14 @@ async function audioQueueAction(id: string, action: 'download' | 'forward' | 'sh
 }
 $effect(() => {
   const track = audioTrack;
-  if (track && !sessionChats.byPeer[track.peer]?.messages.some(message => message.id === track.id && mediaCanOpen(message))) audioTrack = null;
+  if(track&&!audioQueue.some(entry=>entry.id===track.id))audioTrack=null;
 });
 
-function updateFileEntry(peer: string, id: string, patch: Partial<import('$lib/chat/session-chats').ChatEntry>): void {
+function updateFileEntry(peer: string, id: string, patch: Partial<import('$lib/chat/session-chats').ChatEntry>,route:'direct'|'node'='direct'): void {
   if (!sessionChats.byPeer[peer]) return;
   sessionChats = updateConversation(sessionChats, peer, (conversation) => ({
     ...conversation,
-    messages: conversation.messages.map((message) => message.id === id && message.file ? fileEntryUpdate(message, patch) : message),
+    messages: conversation.messages.map((message) => message.id === id && message.file ? fileEntryUpdate(message, patch,route) : message),
   }));
 }
 
@@ -4165,10 +4189,10 @@ function moveStagedAttachment(index:number,offset:number):void {
   const reordered=[...pastedFiles];const [file]=reordered.splice(index,1);reordered.splice(next,0,file);pastedFiles=reordered;
 }
 
-function addAttachments(files: File[], rule?: MessageDetails['ephemeral'], admitted = false): Promise<boolean> {
-  return attachmentTasks.track(addAttachmentsNow(files, rule, admitted));
+function addAttachments(files: File[], rule?: MessageDetails['ephemeral'], admitted = false,voiceDetails?:MessageDetails): Promise<boolean> {
+  return attachmentTasks.track(addAttachmentsNow(files, rule, admitted,voiceDetails));
 }
-async function addAttachmentsNow(files: File[], rule?: MessageDetails['ephemeral'], admitted = false): Promise<boolean> {
+async function addAttachmentsNow(files: File[], rule?: MessageDetails['ephemeral'], admitted = false,voiceDetails?:MessageDetails): Promise<boolean> {
   const peer = sessionChats.activePeer;
   const activeChat = chat;
   if (!files.length || !activeChat || attachingFiles || navigationBusy(false, !admitted) || screen !== 'account' || sessionChats.byPeer[peer]?.contact !== 'accepted') return false;
@@ -4183,7 +4207,7 @@ async function addAttachmentsNow(files: File[], rule?: MessageDetails['ephemeral
     for (const file of files) {
       if (chat !== activeChat || sessionChats.byPeer[peer]?.contact !== 'accepted') return false;
       if (rule && !rule.allowDownload && !/^(image\/(png|jpeg|webp|gif|avif)|audio\/|video\/)/.test(file.type)) { status = 'Без скачивания пока поддерживаются только изображения, аудио и видео. Для этого файла разрешите скачивание.'; return false; }
-      if (!await enqueueAttachment(file, peer, activeChat, rule ? { ephemeral: { ...rule }, allowForwardAttribution: false } : undefined)) return false;
+      if (!await enqueueAttachment(file, peer, activeChat, voiceDetails?{allowForwardAttribution,...(replyDrafts[peer]?{reply:replyDrafts[peer]}:{}),...voiceDetails,...(rule?{ephemeral:{...rule},allowForwardAttribution:false}:{})}:rule ? { ephemeral: { ...rule }, allowForwardAttribution: false } : undefined)) return false;
     }
     return true;
   } finally { attachingFiles = false; }
@@ -5794,7 +5818,7 @@ async function initializeChat() {
           if (chat !== nextChat) return;
           const m = sessionChats.byPeer[peer]?.messages.find(m => m.id === id);
           if (!m || ['ready', 'rejected', 'canceled'].includes(m.fileStatus ?? '')) return;
-          updateFileEntry(peer, id, { fileStatus: uploading ? 'sending' : 'receiving', fileProgress: bytes });
+          updateFileEntry(peer, id, { fileStatus: uploading ? 'sending' : 'receiving', fileProgress: bytes },'node');
         },
         complete: async (peer, id, bytes) => {
           if (chat !== nextChat) throw new Error('courier_session_closed');
@@ -6200,7 +6224,7 @@ function wakeGroupConnections(groupId?: string): void {
   }
 }
 
-function sendGroupPost(group: string, text: string, replyTo?: string, file?: File, media?: MessageDetails['media'], mentions?: GroupMention[], packRequest?: {id:string;name:string}, voice = false): Promise<string> {
+function sendGroupPost(group: string, text: string, replyTo?: string, file?: File, media?: MessageDetails['media'], mentions?: GroupMention[], packRequest?: {id:string;name:string}, voice = false, details?:MessageDetails): Promise<string> {
   return attachmentTasks.track((async () => {
     const controller = groupController;
     if (!controller || activeGroup?.id !== group || navigationBusy(!voice)) throw new Error('group_inactive');
@@ -6212,7 +6236,7 @@ function sendGroupPost(group: string, text: string, replyTo?: string, file?: Fil
         const cleaned = cleanImageMetadataEnabled && !media
           ? await preparePrivateImage(source, file.type, file.name)
           : { bytes:source, mime:file.type, name:file.name };
-        attachment = { ...cleaned, mime:cleaned.mime.slice(0, 100), ...(media ? { details:{ media } } : {}) };
+        attachment = { ...cleaned, mime:cleaned.mime.slice(0, 100), ...(details||media ? { details:{...details,...(media?{media}:{})} } : {}) };
       }
       if (groupController !== controller || activeGroup?.id !== group || navigationBusy(!voice)) throw new Error('group_inactive');
       const id = await controller.send(group, text, replyTo, attachment, mentions, false, packRequest);
@@ -7007,7 +7031,7 @@ async function changePassword(): Promise<void> {
   {#if audioTrack}
     {#key audioTrack.key}
       <PersistentAudio bind:this={audioControls} id={audioTrack.id} tracks={audioQueue} load={audioTrack.load} loadShareFile={audioTrack.loadShareFile}
-        onSelect={id => { if (audioTrack) playAudio(audioTrack.peer,id); }} onAction={(id,action) => void audioQueueAction(id,action)} onClose={() => audioTrack = null}
+        onSelect={selectAudio} onPlayback={audioStateChanged} onAction={(id,action) => void audioQueueAction(id,action)} onClose={() => audioTrack = null}
         disabled={navigationBusy() || attachingFiles || voiceBusy}
         pauseForVideo={callBusy || voiceBusy || (galleryIndex >= 0 && !!galleryItems[galleryIndex]?.file && inlineMediaFor(galleryItems[galleryIndex].file!)?.kind === 'video')} />
     {/key}
@@ -7670,7 +7694,7 @@ async function changePassword(): Promise<void> {
             {:else}<span class="local-agent-avatar" aria-hidden="true"><ChatIcon name="group" /></span>{/if}
             <span class="local-agent-row-text">
               <strong>{room.title}</strong>{#if chatNotificationsMuted(notificationState,groupNotificationKey(room.id))}<svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.7" role="img" aria-label={$i18n.text("Уведомления чата отключены")}><path d="M18 8a6 6 0 0 0-12 0c0 7-3 7-3 9h18c0-2-3-2-3-9M10 21h4M3 3l18 18"/></svg>{/if}
-              <span class="chat-preview">{item.last?.file ? '📎 ' + item.last.file.name : item.last?.text ?? $i18n.text(room.mls ? 'Пока нет сообщений.' : room.owner === address || room.draft ? 'Ожидаем подключения к группе' : 'Приглашение в закрытую группу')}</span>
+              <span class="chat-preview">{item.last?.file ? isVoiceFile(item.last.file,item.last.voice?{voice:item.last.voice}:undefined)?'🎤 '+voiceTitle(groupContactName(room,item.last.from),$i18n.text):'📎 ' + item.last.file.name : item.last?.text ?? $i18n.text(room.mls ? 'Пока нет сообщений.' : room.owner === address || room.draft ? 'Ожидаем подключения к группе' : 'Приглашение в закрытую группу')}</span>
             </span>
             {#if pinned}<span aria-label={$i18n.text('Чат закреплён')} role="img">⌖</span>{/if}
             {#if item.invitation}<span class="group-invite-badge" aria-hidden="true">!</span>{/if}
@@ -7719,7 +7743,8 @@ async function changePassword(): Promise<void> {
             scroll={manageGroupScroll} jump={groupJump}
             accept={() => groupController?.accept(groupId) ?? Promise.reject(new Error('group_inactive'))}
             send={(text, replyTo, file, mentions) => sendGroupPost(groupId, text, replyTo, file, undefined, mentions)}
-            sendVoice={(file,replyTo) => sendGroupPost(groupId,'',replyTo,file,undefined,undefined,undefined,true)}
+            sendVoice={(file,replyTo,details) => sendGroupPost(groupId,'',replyTo,file,undefined,undefined,undefined,true,details)}
+            playAudio={id=>playGroupAudio(groupId,id)} audioId={audioTrack?.kind==='group'&&audioTrack.peer===groupId?audioTrack.id:''} audioPlaying={audioPlayback.playing}
             onVoiceBusy={value => {voiceBusy=value;if(!value)wakeGroupConnections(groupId);}}
             updateSettings={(title,photo)=>groupController?.updateSettings(groupId,title,photo)??Promise.reject(new Error('group_inactive'))}
             saveDraft={value => groupController?.saveDraft(groupId, value) ?? Promise.reject(new Error('group_inactive'))}
@@ -7950,10 +7975,8 @@ async function changePassword(): Promise<void> {
                   </button>
                 {:else if mediaCanOpen(message) && inlineMediaFor(message.file)?.kind === 'audio'}
                   {#if isQueueAudio(message)}
-                    <button class="audio-track-button" onclick={() => playAudio(activeConversation.peerAddress,message.id)} aria-label={$i18n("m_ce9e80378dec", {v0: (message.file.name)})}>
-                      <span aria-hidden="true">{audioTrack?.id === message.id && audioTrack?.peer === activeConversation.peerAddress ? '♫' : '▶'}</span> {message.file.name}
-                    </button>
-                  {:else}<InlineAudio load={() => verifiedMedia(activeConversation.peerAddress, message.id)} />{/if}
+                    <AudioTrackButton name={message.file.name} active={audioTrack?.kind==='chat'&&audioTrack.id===message.id&&audioTrack.peer===activeConversation.peerAddress} playing={audioPlayback.playing&&audioTrack?.kind==='chat'&&audioTrack.id===message.id&&audioTrack.peer===activeConversation.peerAddress} onToggle={()=>playAudio(activeConversation.peerAddress,message.id)} />
+                  {:else}<VoiceAudio load={() => verifiedMedia(activeConversation.peerAddress, message.id)} info={message.details?.voice??message.file.details?.voice} title={voiceTitle(message.from===address?selfNickname||$i18n.text('Вы'):contactName(message.from),$i18n.text)} />{/if}
                 {:else if mediaCanOpen(message) && inlineMediaFor(message.file)?.kind === 'video'}
                       <InlineVideo load={() => verifiedMedia(activeConversation.peerAddress, message.id)} autoplay={autoPlayVideoEnabled && !galleryId && !audioTrack && !callBusy} />
                   <button onclick={() => openGallery(activeConversation.peerAddress,message.id)}>{$i18n.text("⛶ Открыть видео")}</button>
@@ -8104,7 +8127,7 @@ async function changePassword(): Promise<void> {
         {/snippet}
         {#if activeConversation.contact === 'accepted'}
           {#key activeConversation.peerAddress}<VoiceMessage disabled={callBusy || switchingTrust || endingSession || attachingFiles || actionBusy || memoryBusy || profileSwitchBusy}
-            onFile={async file => { const saved = await addAttachments([file],sendRule); if (saved) sendRule = undefined; return saved; }} onBusy={busy => voiceBusy = busy} onNotice={notice => voiceNotice = notice} idle={textComposer} />{/key}
+            sender={selfNickname||$i18n.text('Вы')} onFile={async (file,details) => { const saved = await addAttachments([file],sendRule,false,details); if (saved) sendRule = undefined; return saved; }} onBusy={busy => voiceBusy = busy} onNotice={notice => voiceNotice = notice} idle={textComposer} />{/key}
         {:else}{@render textComposer()}{/if}
         {#if attachingFiles}<small role="status">{$i18n.text("Добавляем файлы в очередь…")}</small>{/if}
         {/if}

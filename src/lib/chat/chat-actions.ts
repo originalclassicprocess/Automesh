@@ -27,6 +27,7 @@ export function forwardingDetails(message: ChatEntry, author: ContactCard, allow
     ...(allowed && (original ? original.author : author) ? { author: original?.author ?? author } : {}) },
     ...(message.details?.contactCard ? { contactCard: message.details.contactCard } : {}),
     ...(message.details?.media ? { media: message.details.media } : {}),
+    ...(message.details?.voice ? { voice: message.details.voice } : {}),
     // Do not carry a reply ID from another conversation: it points nowhere and
     // leaks a third person's quote. The forwarded body remains unchanged.
     allowForwardAttribution: allowed };

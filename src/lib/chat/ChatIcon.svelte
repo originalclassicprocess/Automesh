@@ -1,5 +1,5 @@
 <script lang="ts">
-  let { name }: { name: 'copy' | 'qr' | 'phone' | 'hangup' | 'mic-off' | 'shield' | 'microphone' | 'network' | 'send' | 'select' | 'forward' | 'download' | 'share' | 'reply' | 'chat' | 'info' | 'play' | 'stop' | 'previous' | 'next' | 'queue' | 'repeat' | 'repeat-one' | 'order-up' | 'order-down' | 'shuffle' | 'volume' | 'muted' | 'trash' | 'node' | 'close' | 'emoji' | 'keyboard' | 'attachment' | 'search' | 'radio' | 'group' | 'compose' } = $props();
+  let { name }: { name: 'copy' | 'qr' | 'phone' | 'hangup' | 'mic-off' | 'shield' | 'microphone' | 'network' | 'send' | 'select' | 'forward' | 'download' | 'share' | 'reply' | 'chat' | 'info' | 'play' | 'pause' | 'stop' | 'previous' | 'next' | 'queue' | 'repeat' | 'repeat-one' | 'order-up' | 'order-down' | 'shuffle' | 'volume' | 'muted' | 'trash' | 'node' | 'close' | 'emoji' | 'keyboard' | 'attachment' | 'search' | 'radio' | 'group' | 'compose' } = $props();
 </script>
 <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false">
   {#if name === 'copy'}
@@ -50,6 +50,8 @@
     <circle cx="12" cy="12" r="9" /><path d="M12 11v6" /><circle cx="12" cy="7" r=".8" fill="currentColor" />
   {:else if name === 'play'}
     <path d="m8 4 12 8-12 8V4Z" fill="currentColor" stroke="none" />
+  {:else if name === 'pause'}
+    <path d="M8 5v14M16 5v14" stroke-width="4" />
   {:else if name === 'stop'}
     <rect x="5" y="5" width="14" height="14" rx="1" fill="currentColor" stroke="none" />
   {:else if name === 'previous'}

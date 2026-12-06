@@ -9,6 +9,7 @@ export type MessageDetails = {
   edit?: {targetId:string;revision:number};
   reaction?: {targetId:string;revision:number;emoji:string|null};
   imagePreview?: ImagePreview;
+  voice?: {duration:number;waveform:number[]};
   ephemeral?: { seconds?: number; views?: number; allowDownload: boolean };
   ephemeralOpened?: { targetId: string; viewedAt: number; views: number };
   media?: { kind: 'gif' | 'sticker' | 'sticker-pack' | 'pack-request'; packId?: string; packName?: string };
@@ -111,6 +112,11 @@ export function normalizeMessageDetails(raw: unknown): MessageDetails | null {
     result.media = { kind: media.kind as NonNullable<MessageDetails['media']>['kind'],
       ...(media.packId ? { packId: media.packId as string } : {}), ...(media.packName ? { packName: media.packName as string } : {}) };
   }
+  if(value.voice!==undefined){
+    const voice=value.voice as Record<string,unknown>;
+    if(!voice||typeof voice!=='object'||Array.isArray(voice)||Object.keys(voice).some(k=>!['duration','waveform'].includes(k))||typeof voice.duration!=='number'||!Number.isFinite(voice.duration)||voice.duration<0||voice.duration>300||!Array.isArray(voice.waveform)||voice.waveform.length>64||voice.waveform.some(v=>!Number.isInteger(v)||v<0||v>100))return null;
+    result.voice={duration:voice.duration,waveform:[...voice.waveform]};
+  }
   if (value.imagePreview !== undefined && !result.ephemeral && !result.ephemeralOpened && !result.radioContact && !result.pin) {
     const preview = normalizeImagePreview(value.imagePreview); if (preview) result.imagePreview = preview;
   }
@@ -129,7 +135,7 @@ export function encodeChatContent(text: string, details?: MessageDetails): strin
   // Ordinary text stays compatible with existing clients. New metadata needs
   // an updated receiver; it is never silently dropped as a fallback.
   if ((valid.pin || valid.ephemeralOpened) && text !== '') throw new Error('invalid_pin_content');
-  if (!valid.imagePreview && !valid.pin && !valid.ephemeral && !valid.ephemeralOpened && !valid.reply && !valid.forwarded && !valid.contactCard && !valid.radioContact && !valid.media && valid.allowForwardAttribution !== false) return `\u0000mesh-chat-v1:${text}`;
+  if (!valid.voice && !valid.imagePreview && !valid.pin && !valid.ephemeral && !valid.ephemeralOpened && !valid.reply && !valid.forwarded && !valid.contactCard && !valid.radioContact && !valid.media && valid.allowForwardAttribution !== false) return `\u0000mesh-chat-v1:${text}`;
   const content = (valid.ephemeral || valid.ephemeralOpened ? EPHEMERAL_PREFIX : RICH_PREFIX) + JSON.stringify({ text, details: valid });
   if (new TextEncoder().encode(content).length > 64 * 1024) throw new Error('message_too_large');
   return content;

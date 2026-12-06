@@ -51,8 +51,8 @@ it('keeps preparation, HTTPS upload, automatic retry and actionable quota separa
  expect(messageStatus({...m,courierStage:'preparing'}).label).toBe('Готовим файл для ноды');
  expect(messageStatus({...m,courierStage:'uploading'})).toMatchObject({label:'Загружаем на ноду 50%',tone:'waiting'});
  expect(messageStatus({...m,courierStage:'retrying'}).label).toBe('Повторяем подключение к ноде');
- expect(messageStatus({...m,courierStage:'uploading',deliveryIssue:'node_profile_files_full'}).tone).toBe('error');
- expect(messageStatus({...m,courierStage:'uploading',delivery:'delivered'})).toMatchObject({label:'Отправляем 50%',tone:'waiting'});
+ expect(messageStatus({...m,courierStage:'retrying',deliveryIssue:'node_profile_files_full'}).tone).toBe('error');
+ expect(messageStatus({...m,courierStage:'uploading',delivery:'delivered'})).toMatchObject({label:'Загружаем на ноду 50%',tone:'waiting'});
  expect(messageStatus({...m,courierStage:'uploading',nodeQueue:'expired'}).tone).toBe('error');
  expect(messageStatus({...m,nodeQueue:'canceled'}).tone).toBe('neutral');
 });

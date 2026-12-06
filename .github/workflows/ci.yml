@@ -55,3 +55,30 @@ jobs:
           include-hidden-files: true # Only the prepared credential-free ZIP.
           if-no-files-found: error
           retention-days: 14
+
+  audio-webkit:
+    runs-on: macos-15
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: '24'
+          cache: npm
+      - run: npm ci --ignore-scripts
+      - run: npm install --prefix .release/browser-qa --no-save --no-package-lock --ignore-scripts playwright-core@1.62.1
+      - run: node .release/browser-qa/node_modules/playwright-core/cli.js install webkit
+      - name: Real audio and voice recording in WebKit on macOS
+        env:
+          AUDIO_ENGINE: webkit
+          AUDIO_REQUIRE_MEDIA: '1'
+        run: node scripts/test-audio-voice-ui.mjs .release/browser-qa/node_modules
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: audio-webkit-screenshots
+          path: .release/audio-voice-check/*.png
+          if-no-files-found: ignore
+          retention-days: 7

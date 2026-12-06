@@ -1,3 +1,4 @@
+import {compactWaveform,type VoiceInfo} from './voice-presentation';
 import { microphoneNotice, type AppNotice } from '$lib/application/notices';
 export const MAX_VOICE_BYTES = 5 * 1024 * 1024;
 export const MAX_VOICE_SECONDS = 300;
@@ -11,10 +12,11 @@ export type RecordingPort = { getStream(): Promise<MediaStream>; supported(mime:
 // Temporary audio only; confirmation queues the file, never implies delivery.
 export class VoiceRecorder {
   private stream?: MediaStream; private recorder?: MediaRecorder; private meter?: VoiceMeter;
+  private samples:number[]=[];private recordedDuration=0;
   private chunks: Blob[] = []; private bytes = 0; private generation = 0; private reviewRequested = false;
   private disposed = false; private started = 0; private timer?: ReturnType<typeof setInterval>; private stopTimer?: ReturnType<typeof setTimeout>;
   state: VoiceState = { phase:'idle', seconds:0, level:0, notice:null, blob:null };
-  constructor(private port:RecordingPort, private changed:(state:VoiceState)=>void, private clip:(blob:Blob,extension:string)=>Promise<boolean>) {}
+  constructor(private port:RecordingPort, private changed:(state:VoiceState)=>void, private clip:(blob:Blob,extension:string,info:VoiceInfo)=>Promise<boolean>) {}
   private set(patch:Partial<VoiceState>) { this.state = {...this.state,...patch}; if (!this.disposed) this.changed(this.state); }
   private release() {
     clearInterval(this.timer); this.timer = undefined;
@@ -33,7 +35,7 @@ export class VoiceRecorder {
       if (this.disposed || generation !== this.generation) { stream.getTracks().forEach(track => track.stop()); return; }
       this.stream = stream;
       const recorder = this.port.recorder(stream,mime); this.recorder = recorder;
-      this.chunks = []; this.bytes = 0; this.reviewRequested = false;
+      this.chunks = []; this.samples=[]; this.recordedDuration=0; this.bytes = 0; this.reviewRequested = false;
       recorder.ondataavailable = event => {
         if (generation !== this.generation || !event.data.size) return;
         this.bytes += event.data.size;
@@ -58,6 +60,7 @@ export class VoiceRecorder {
       this.timer = setInterval(() => {
         let level = 0; try { level = this.meter?.sample() ?? 0; } catch { /* recording still works */ }
         const seconds = Math.min(MAX_VOICE_SECONDS,Math.floor((Date.now()-this.started)/1000));
+        this.samples.push(Number.isFinite(level)?Math.max(0,Math.min(1,level)):0);
         this.set({seconds,level:Number.isFinite(level) ? Math.max(0,Math.min(1,level)) : 0});
         if (seconds >= MAX_VOICE_SECONDS) this.stopForReview();
       },250);
@@ -68,6 +71,7 @@ export class VoiceRecorder {
   }
   stopForReview() {
     if (this.state.phase !== 'recording' || !this.recorder) return;
+    this.recordedDuration=Math.min(MAX_VOICE_SECONDS,Math.max(0,(Date.now()-this.started)/1000));
     this.reviewRequested = true; clearInterval(this.timer); this.set({phase:'stopping',level:0});
     try {
       const generation = this.generation;
@@ -79,18 +83,19 @@ export class VoiceRecorder {
     const blob = this.state.blob;
     if (this.disposed || this.state.phase !== 'review' || !blob) return false;
     const generation = this.generation; this.set({phase:'sending',notice:null});
-    let accepted = false; try { accepted = await this.clip(blob,audioExtension(blob.type)); } catch { /* keep preview for retry */ }
+    let accepted = false; try { accepted = await this.clip(blob,audioExtension(blob.type),this.previewInfo()); } catch { /* keep preview for retry */ }
     if (this.disposed || generation !== this.generation) return false;
     if (accepted) { this.cancel(); return true; }
     this.set({phase:'review',notice:{message:'Не удалось добавить запись в очередь. Можно повторить отправку.',durationMs:0,kind:'error'}});
     return false;
   }
+  previewInfo():VoiceInfo{return {duration:this.recordedDuration,waveform:compactWaveform(this.samples)};}
   interrupt() { if (this.state.phase === 'recording' || this.state.phase === 'stopping') this.fail('Запись прервалась. Сообщение не отправлено.'); else if (this.state.phase === 'requesting') this.cancel(); }
   cancel() {
     this.generation++; this.reviewRequested = false;
     if (this.recorder) { this.recorder.ondataavailable = null; this.recorder.onstop = null; this.recorder.onerror = null;
       if (this.recorder.state !== 'inactive') { try { this.recorder.stop(); } catch { /* release tracks regardless */ } } }
-    this.recorder = undefined; this.chunks = []; this.bytes = 0; this.release();
+    this.recorder = undefined; this.chunks = []; this.samples=[];this.recordedDuration=0; this.bytes = 0; this.release();
     this.set({phase:'idle',seconds:0,level:0,blob:null,notice:null});
   }
   dispose() { this.disposed = true; this.cancel(); }

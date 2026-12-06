@@ -38,7 +38,7 @@ export function selectBackupData(input:LocalChatData,raw:BackupScope,access=fals
   const scope=normalizeBackupScope(raw);if(!scope)throw Error('backup_invalid_selection');
   const data=normalizeLocalChatData(input),selected=new Set(scope.sections),original=data.chats;
   const eligible=(m:{file?:{mime:string};fileDeleted?:boolean;details?:{ephemeral?:unknown;ephemeralOpened?:unknown}})=>!!m.file&&!m.fileDeleted&&!m.details?.ephemeral&&!m.details?.ephemeralOpened&&scopeIncludesFile(scope,m.file.mime);
-  const safeFile=(file:NonNullable<typeof original.byPeer[string]['messages'][number]['file']>)=>({...file,details:{...(file.details?.media?{media:file.details.media}:{}),...(file.details?.imagePreview?{imagePreview:file.details.imagePreview}:{})}});
+  const safeFile=(file:NonNullable<typeof original.byPeer[string]['messages'][number]['file']>)=>({...file,details:{...(file.details?.voice?{voice:file.details.voice}:{}),...(file.details?.media?{media:file.details.media}:{}),...(file.details?.imagePreview?{imagePreview:file.details.imagePreview}:{})}});
   const minimal=(m:typeof original.byPeer[string]['messages'][number])=>({...m,text:'',file:safeFile(m.file!),details:safeFile(m.file!).details,restoredFromBackup:true});
   data.chats={order:[],byPeer:{}};
   const peers=new Set<string>();

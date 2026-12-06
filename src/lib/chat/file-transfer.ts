@@ -19,7 +19,7 @@ export type FileOffer = {
 // clients may drop them on restore; all content/intent fields still must match.
 export function sameFileOffer(a: FileOffer, b: FileOffer): boolean {
   const identity = (offer: FileOffer) => {
-    const details = { ...offer.details }; delete details.imagePreview;
+    const details = { ...offer.details }; delete details.imagePreview; delete details.voice;
     return { ...offer, details: Object.keys(details).length ? details : undefined };
   };
   return JSON.stringify(identity(a)) === JSON.stringify(identity(b));
