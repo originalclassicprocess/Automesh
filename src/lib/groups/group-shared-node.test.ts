@@ -346,7 +346,14 @@ it('restores a missing group and its node backlog through signed HTTP without an
     f.disconnect();f.states[0]={...f.states[0],node:f.source,enabled:true};f.states[1]={...f.states[1],node:f.source,enabled:true};
     const author=f.worker(0),absent=f.worker(1);
     for(let i=0;i<4;i++){await f.poll(author);await f.poll(absent);}
-    const before=await f.api(1,'/group-state/list',{});
+    // The node returns bounded pages ordered by random record IDs. A checkpoint
+    // is not guaranteed to be on the first page; inspect the complete inbox.
+    const before:{records:any[]}={records:[]};let cursor='';
+    for(let page=0;page<16;page++){
+      const batch=await f.api(1,'/group-state/list',{cursor});before.records.push(...batch.records);cursor=batch.cursor;
+      if(!cursor)break;
+    }
+    expect(cursor).toBe('');
     expect(before.records.some((r:any)=>r.body.kind==='checkpoint'&&r.body.from===f.accounts[1].address)).toBe(true);
     expect(before.records.some((r:any)=>r.body.kind==='checkpoint'&&r.body.from===f.accounts[0].address)).toBe(false);
     const privateCopy=[...f.groups[0].recoveryRecords()].find(a=>a.body.kind==='checkpoint')!;
