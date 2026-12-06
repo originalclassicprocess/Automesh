@@ -2,16 +2,17 @@
   import {locale as uiLocale} from '$lib/i18n/language';
   import { tr as i18n } from '$lib/i18n/language';
   import { onMount, tick, untrack } from 'svelte';
+  import {claimAudioFocus,watchAudioFocus} from './audio-focus';
   import ChatIcon from './ChatIcon.svelte';
   import CompactDialog from '$lib/application/CompactDialog.svelte';
   import { formatBytes } from '$lib/application/storage-summary';
   import { adjacentAudio, orderedAudio, reconcileShuffle, type AudioOrder, type AudioRepeat, type AudioQueueTrack } from './audio-queue';
 
-  let { id, tracks, load, loadShareFile, onSelect, onAction, onClose, pauseForVideo = false, disabled = false }:
+  let { id, tracks, load, loadShareFile, onSelect, onAction, onClose, pauseForVideo = false, disabled = false, onPlayback = () => {} }:
     { id: string; tracks: AudioQueueTrack[]; load(id: string): Promise<{bytes:Uint8Array;mime:string}>;
       loadShareFile(id: string): Promise<File>; onSelect(id: string): void;
       onAction(id: string, action: 'download' | 'forward' | 'show-in-chat'): void;
-      onClose(): void; pauseForVideo?: boolean; disabled?: boolean } = $props();
+      onPlayback?(state:{id:string;playing:boolean;loading:boolean}):void;onClose(): void; pauseForVideo?: boolean; disabled?: boolean } = $props();
   let player = $state<HTMLAudioElement>();
   let url = $state(''), loading = $state(true), error = $state(''), playing = $state(false);
   let current = $state(0), duration = $state(0), volume = $state(1), muted = $state(false);
@@ -39,6 +40,8 @@
     try { await audio.play(); if (!disposed && id === trackId) error = ''; }
     catch { if (!disposed && id === trackId) error = 'Нажмите ▶ для воспроизведения.'; }
   }
+  export function togglePlayback(){toggle();}
+  $effect(()=>onPlayback({id,playing,loading}));
   function toggle() { if (playing) player?.pause(); else void play(); }
   function cycleOrder() { if (!disabled) order = order === 'reverse' ? 'forward' : order === 'forward' ? 'shuffle' : 'reverse'; }
   function cycleRepeat() { if (!disabled) repeat = repeat === 'none' ? 'all' : repeat === 'all' ? 'one' : 'none'; }
@@ -127,6 +130,7 @@
     if (title && typeof navigator !== 'undefined' && 'mediaSession' in navigator) try { navigator.mediaSession.metadata = new MediaMetadata({title}); } catch {}
   });
   onMount(() => {
+    const releaseFocus=watchAudioFocus(()=>player);
     const session = 'mediaSession' in navigator ? navigator.mediaSession : null;
     const handlers = { play:()=>void play(), pause:()=>player?.pause(), stop:onClose,
       previoustrack:()=>step(-1), nexttrack:()=>step(1),
@@ -134,7 +138,7 @@
       seekto:(details:MediaSessionActionDetails)=>seek(details.seekTime ?? player?.currentTime ?? 0) };
     if (session) for (const [action, handler] of Object.entries(handlers)) try { session.setActionHandler(action as MediaSessionAction, handler); } catch {}
     return () => {
-      disposed = true; shareRequest++; shareFile = null; player?.pause();
+      disposed = true; releaseFocus(); shareRequest++; shareFile = null; player?.pause();
       if (session) {
         for (const action of Object.keys(handlers)) try { session.setActionHandler(action as MediaSessionAction, null); } catch {}
         session.metadata = null; session.playbackState = 'none';
@@ -145,11 +149,12 @@
 
 {#snippet playButton()}
   <button class="play" onclick={toggle} disabled={disabled || loading || !url || pauseForVideo} aria-label={playing?$i18n.text("Приостановить аудио"):$i18n.text("Воспроизвести аудио")} title={playing?$i18n.text("Пауза"):$i18n.text("Воспроизвести")}>
-    <ChatIcon name={playing ? 'stop' : 'play'} />
+    <ChatIcon name={playing ? 'pause' : 'play'} />
   </button>
 {/snippet}
 <section class="audio-bar" aria-label={$i18n.text("Аудиоплеер")}>
-  <audio bind:this={player} src={url || undefined} preload="metadata" onplay={() => {playing=true; playbackState();}}
+  <button type="button" class="bar-open" onclick={()=>queueOpen=true} aria-label={$i18n.text("Очередь и настройки")}></button>
+  <audio bind:this={player} src={url || undefined} preload="metadata" onplay={() => {playing=true; if(player)claimAudioFocus(player);playbackState();}}
     onpause={() => {playing=false; playbackState();}} onended={ended}
     ontimeupdate={event => current=event.currentTarget.currentTime}
     ondurationchange={event => duration=Number.isFinite(event.currentTarget.duration) ? event.currentTarget.duration : 0}
@@ -163,7 +168,7 @@
     {:else}<div class="timeline"><input type="range" min="0" max={duration || 0} step="0.1" value={current} disabled={!duration}
       aria-label={$i18n.text("Позиция воспроизведения")} aria-valuetext={clock(current)+' '+$i18n.text('из')+' '+clock(duration)} oninput={event=>seek(Number(event.currentTarget.value))} /><small>{clock(current)} / {clock(duration)}</small></div>{/if}
   </div>
-  <button onclick={() => queueOpen=true} aria-label={$i18n.text("Открыть очередь и настройки плеера:")+tracks.length+$i18n.text("треков")} title={$i18n.text("Очередь и настройки")}><ChatIcon name="queue" /></button>
+  <button onclick={toggleMute} class="bar-volume" aria-label={muted?$i18n.text("Включить звук"):$i18n.text("Выключить звук")} title={$i18n.text("Громкость")}><ChatIcon name={muted?'muted':'volume'} /></button>
   <button onclick={onClose} aria-label={$i18n.text("Остановить и закрыть аудиоплеер")} title={$i18n.text("Остановить и закрыть")}><ChatIcon name="close" /></button>
 </section>
 {#if queueOpen}
@@ -235,8 +240,9 @@
   </CompactDialog>
 {/if}
 <style>
-  .audio-bar { flex-shrink:0; display:flex; align-items:center; gap:6px; padding:6px 8px; margin:0 0 8px; border:1px solid var(--line,#cbdcde); border-radius:12px; background:var(--accent-soft,#e4f3ef); }
+  .audio-bar { position:relative; flex-shrink:0; display:flex; align-items:center; gap:6px; padding:6px 8px; margin:0 0 8px; border:1px solid var(--line,#cbdcde); border-radius:12px; background:var(--accent-soft,#e4f3ef); }
   audio { display:none; } button { display:grid; place-items:center; padding:6px; width:36px; height:40px; min-width:36px; min-height:40px; border:0; background:transparent; color:inherit; }
+  .audio-bar > button:not(.bar-open){position:relative;z-index:1} .audio-bar .bar-open{position:absolute;inset:0;width:100%;height:100%;border-radius:12px} .audio-bar .track{pointer-events:none;position:relative} .audio-bar .track input{pointer-events:auto;position:relative;z-index:1}
   .play { color:var(--accent,#176b63); } .track { flex:1; min-width:0; } .track strong { display:block; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; font-size:13px; }
   .timeline { display:flex; align-items:center; gap:8px; } input[type="range"] { flex:1; min-width:0; width:100%; padding:0; margin:0; height:22px; accent-color:var(--accent,#176b63); }
   small { font-size:11px; color:var(--muted,#536b77); } .timeline small { white-space:nowrap; }

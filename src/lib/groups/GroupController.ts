@@ -96,7 +96,7 @@ export class GroupController {
     this.membership = new GroupMembership({
       ...port, save:(room,forget) => this.save(room,undefined,forget), deliver:(peer, frame) => this.deliver(peer, frame),
       changed:room => {
-        for (const peer of groupPeers(room, this.port.self)) void this.hello(room, peer);
+        for (const peer of groupPeers(room, this.port.self)) this.background(this.hello(room, peer));
       },
     });
   }
@@ -109,6 +109,10 @@ export class GroupController {
     this.tail = result.catch(() => {});
     return result;
   }
+
+  // Background synchronization is best effort. Its promises must be observed:
+  // an account can close between scheduling and the serialized active check.
+  private background(task:Promise<unknown>){void task.catch(()=>{});}
 
   private room(id: string) { return this.port.rooms().find(room => room.id === id); }
 
@@ -189,7 +193,7 @@ export class GroupController {
       removeFiles?.length ? {group:room.id,hashes:removeFiles} : undefined);
     for(const archive of room.recovery?.archives??[])if(archive.body.kind!=='checkpoint'&&archive.body.from===this.port.self&&
       !previous?.recovery?.archives.some(value=>value.signature===archive.signature)){
-      for(const peer of archive.body.members)if(peer!==this.port.self)void this.sendRecovery(room,peer);
+      for(const peer of archive.body.members)if(peer!==this.port.self)this.background(this.sendRecovery(room,peer));
     }
   }
 
@@ -242,7 +246,7 @@ export class GroupController {
   repairGroup(id:string){return this.run(async()=>{const room=this.room(id);if(room)await this.requestRepair(room,room.mls?undefined:'0'.repeat(64));});}
   private async requestRepair(room:GroupRoom,context?:string){
     if(room.owner===this.port.self||room.departed||room.leaving)return;
-    if(room.repair){void this.sendRecovery(room,room.owner);return;}
+    if(room.repair){this.background(this.sendRecovery(room,room.owner));return;}
     const draft=await createGroupKey(room,this.port.self,this.port.identity),revision=Math.max(Date.now(),(room.recovery?.revision??0)+1);
     const request=await signRepairRecord(room.id,this.port.self,{type:'request',to:room.owner,id:crypto.randomUUID(),epoch:epochOf(room),
       context:context??(room.mls?await groupContextFingerprint(room):'0'.repeat(64)),packet:draft.packet},revision,this.port.identity);
@@ -308,7 +312,7 @@ export class GroupController {
           ...(current.mls?{pastStates:[...current.pastStates??[],{mls:current.mls,epoch:epochOf(current),members:current.members}].slice(-2)}:{}),
           recovery:{...current.recovery,revision:current.recovery?.revision??1,archives:retainArchives([...current.recovery?.archives??[],record])}});
       });
-      for(const peer of room.members)if(peer!==this.port.self)void this.hello(this.room(room.id)!,peer);
+      for(const peer of room.members)if(peer!==this.port.self)this.background(this.hello(this.room(room.id)!,peer));
     }
   }
   async replayRecovery(){
@@ -462,7 +466,7 @@ export class GroupController {
         this.port.rooms().filter(room => !room.departed).length >= MAX_GROUPS) throw new Error('group_invalid_selection');
       const room: GroupRoom = { id:crypto.randomUUID(), title, members, owner:this.port.self, keys:{}, entries:[], activityAt:Date.now() };
       await this.save(room);
-      for (const peer of selected) void this.hello(room, peer);
+      for (const peer of selected) this.background(this.hello(room, peer));
       return room.id;
     });
   }
@@ -474,7 +478,7 @@ export class GroupController {
       if(room.recoveryOffer){await this.requestRepair(room,'0'.repeat(64));return;}
       const accepted = room.draft ? room : { ...room, draft:await createGroupKey(room, this.port.self, this.port.identity) };
       if (!room.draft) await this.save(accepted);
-      for (const peer of room.members) if (peer !== this.port.self) void this.hello(accepted, peer);
+      for (const peer of room.members) if (peer !== this.port.self) this.background(this.hello(accepted, peer));
     });
   }
 
@@ -509,7 +513,7 @@ export class GroupController {
         // Repair resumption is scheduled outside this serial mutation to avoid
         // nesting the controller queue. Its request and draft are durable.
         const current=this.room(room.id);if(current?.repairing)queueMicrotask(()=>void this.handleRepair(current,current.repairing!).catch(()=>{}));
-        if(current?.repair)void this.sendRecovery(current,current.owner);
+        if(current?.repair)this.background(this.sendRecovery(current,current.owner));
       }
     });
   }
@@ -525,8 +529,10 @@ export class GroupController {
       const room = this.room(id);
       if (attachment && (!this.attachments || attachment.bytes.length > MAX_FILE_BYTES)) throw new Error('group_file_unavailable');
       const postId = crypto.randomUUID();
+      const details=attachment?.details?{...attachment.details}:undefined,voice=details?.voice;
+      if(details)delete details.voice;
       const file = attachment && { id:postId, name:safeFileName(attachment.name), mime:attachment.mime,
-        size:attachment.bytes.length, sha256:await sha256Hex(attachment.bytes), details:attachment.details };
+        size:attachment.bytes.length, sha256:await sha256Hex(attachment.bytes), details:details&&Object.keys(details).length?details:undefined };
       const trimStart = text.length - text.trimStart().length;
       const trimmedText = text.trim();
       const moved = parseGroupMentions(trimmedText, mentions?.map(([start, end, peer]) =>
@@ -537,7 +543,7 @@ export class GroupController {
       const after = [...previous.values()];
       const nodeFile=room?.mls&&room.members.length>1&&file&&attachment
         ? await createGroupFileKey(room,file,attachment.bytes,this.port.self) : undefined;
-      const post = { id:postId, from:this.port.self, text:trimmedText || file?.name || '', sentAt:Date.now(), replyTo,
+      const post = { ...(voice?{voice}:{}),id:postId, from:this.port.self, text:trimmedText || file?.name || '', sentAt:Date.now(), replyTo,
         ...(after.length ? { after } : {}),
         ...(forwarded ? { forwarded:true as const } : {}), ...(packRequest ? {packRequest} : {}),
         ...(file ? { file } : {}), ...(nodeFile?{nodeFile}:{}), ...(moved?.length ? { mentions:moved } : {}) };
@@ -552,7 +558,7 @@ export class GroupController {
       await this.save(next, attachment && { group:id, hash:entry.hash, bytes:attachment.bytes });
       this.relay(next, messageFrame(id,saved));
       for (const peer of groupPeers(next, this.port.self)) {
-        if (this.peerEpochs.get(id + ':' + peer) !== epochOf(next)) void this.hello(next, peer);
+        if (this.peerEpochs.get(id + ':' + peer) !== epochOf(next)) this.background(this.hello(next, peer));
       }
       return entry.id;
     });
@@ -592,7 +598,7 @@ export class GroupController {
       await this.save(next);
       this.relay(next, messageFrame(group,saved));
       for (const peer of groupPeers(next, from)) {
-        if (!this.peersWithActions.has(group + ':' + peer)) void this.hello(next, peer);
+        if (!this.peersWithActions.has(group + ':' + peer)) this.background(this.hello(next, peer));
       }
     });
   }
@@ -1053,7 +1059,7 @@ export class GroupController {
     await this.save(updated);
     for (const peer of room.members) {
       if (peer !== via && peer !== this.port.self && this.peerEpochs.get(room.id + ':' + peer) === epochOf(room))
-        void this.sendSync(room.id, peer);
+        this.background(this.sendSync(room.id, peer));
     }
     return updated;
   }
@@ -1074,7 +1080,7 @@ export class GroupController {
 
   peerOnline(peer: string) {
     for (const room of this.port.rooms()) {
-      if (!room.historyOnly && groupPeers(room, this.port.self).includes(peer)) void this.hello(room, peer);
+      if (!room.historyOnly && groupPeers(room, this.port.self).includes(peer)) this.background(this.hello(room, peer));
     }
   }
 
@@ -1233,7 +1239,7 @@ export class GroupController {
       if (frame.type === 'invite') {
         if (frame.members.length < 2 || !this.port.contact(peer) || !frame.members.includes(peer) || !frame.members.includes(this.port.self)) return;
         if (room) {
-          if (!room.departed && !room.offer && room.owner === peer && !room.mls && room.draft) void this.hello(room, peer);
+          if (!room.departed && !room.offer && room.owner === peer && !room.mls && room.draft) this.background(this.hello(room, peer));
         } else if (this.port.rooms().filter(room => !room.departed).length < MAX_GROUPS) {
           await this.save({ id:frame.group, title:frame.title, owner:peer, members:frame.members, keys:{}, entries:[], activityAt:Date.now() });
         }
@@ -1241,7 +1247,7 @@ export class GroupController {
       }
       if (!room || room.departed || room.offer && !room.mls) return;
       if (!room.members.includes(peer)) {
-        if (frame.type === 'sync') void this.membership.sync(room, peer, frame.epoch ?? 1);
+        if (frame.type === 'sync') this.background(this.membership.sync(room, peer, frame.epoch ?? 1));
         const seal=frame.type==='message'&&frame.seal;
         if(!node||!seal||!seal.body.members.includes(peer)||!seal.body.members.includes(this.port.self))return;
         try{await verifyCourier(seal,'group-object',seal.body.author);}catch{return;}
@@ -1252,13 +1258,13 @@ export class GroupController {
         if (room.keys[peer] && room.keys[peer] !== frame.packet || !await validateJoinKey(room, peer, frame.packet)) return;
         if (room.mls) {
           const ready = await this.signedWelcome(room);
-          void this.hello(ready, peer, true);
+          this.background(this.hello(ready, peer, true));
           return;
         }
         const next = { ...room, keys:{ ...room.keys, [peer]:frame.packet } };
         if (room.members.every(member => member === this.port.self || next.keys[member])) {
           const established = await this.signedWelcome({ ...next, ...await establishGroup(next, this.port.identity), keys:{} });
-          for (const member of room.members) if (member !== this.port.self) void this.hello(established, member);
+          for (const member of room.members) if (member !== this.port.self) this.background(this.hello(established, member));
         } else await this.save(next);
         return;
       }
@@ -1282,7 +1288,7 @@ export class GroupController {
           if(this.port.recoveryKey?.())await this.requestRepair(room,'0'.repeat(64));
           return;
         }
-        for (const member of room.members) if (member !== this.port.self) void this.hello(joined, member);
+        for (const member of room.members) if (member !== this.port.self) this.background(this.hello(joined, member));
         return;
       }
       if (!room.mls || (room.leaving && frame.type !== 'sync')) return;
@@ -1294,9 +1300,9 @@ export class GroupController {
           if(context!==frame.context){
             // Never merge MLS secrets by timestamp or an unverified snapshot.
             // First replay signed controls; request a fresh leaf from the owner.
-            void this.sendRecovery(room,peer);void this.membership.sync(room,peer,0);
+            this.background(this.sendRecovery(room,peer));this.background(this.membership.sync(room,peer,0));
             if(room.owner!==this.port.self)await this.requestRepair(room,context);
-            else if(!this.contextReplies.has(peerKey+':'+frame.context)){this.contextReplies.add(peerKey+':'+frame.context);if(this.contextReplies.size>256)this.contextReplies.delete(this.contextReplies.values().next().value!);void this.sendSync(room.id,peer);}
+            else if(!this.contextReplies.has(peerKey+':'+frame.context)){this.contextReplies.add(peerKey+':'+frame.context);if(this.contextReplies.size>256)this.contextReplies.delete(this.contextReplies.values().next().value!);this.background(this.sendSync(room.id,peer));}
             return;
           }
         }
@@ -1304,8 +1310,8 @@ export class GroupController {
         if (frame.actionKnown === undefined) this.peersWithActions.delete(peerKey);
         else this.peersWithActions.add(peerKey);
         if (epoch !== epochOf(room)) {
-          if (epoch < epochOf(room)) void this.membership.sync(room, peer, epoch);
-          else if (frame.requestEpoch) void this.sendSync(room.id, peer);
+          if (epoch < epochOf(room)) this.background(this.membership.sync(room, peer, epoch));
+          else if (frame.requestEpoch) this.background(this.sendSync(room.id, peer));
           return;
         }
         this.welcomed.add(room.id + ':' + peer);
@@ -1329,7 +1335,7 @@ export class GroupController {
             this.inventories.delete(peerKey);
             const actionKnown = state.actions.join('');
             await this.acknowledge(room, peer, state.known, actionKnown);
-            void this.reply(this.room(room.id)!, peer, state.known, state.seen, actionKnown);
+            this.background(this.reply(this.room(room.id)!, peer, state.known, state.seen, actionKnown));
           }
           return;
         }
@@ -1340,11 +1346,11 @@ export class GroupController {
           await this.save(current);
         }
         if (frame.profiles) current = await this.receiveProfiles(current, peer, frame.profiles);
-        if (frame.requestEpoch) void this.sendSync(current.id, peer);
+        if (frame.requestEpoch) this.background(this.sendSync(current.id, peer));
         if (frame.seen) {
           if (!frame.hasWelcome && epoch === 1) {
             current = await this.signedWelcome(current);
-            if (current.welcomeProof) void this.sendWelcome(current, peer, false);
+            if (current.welcomeProof) this.background(this.sendWelcome(current, peer, false));
           }
           const previous = current.entries;
           const entries = await Promise.all(previous.map(entry => this.ownReceived(current, entry)));
@@ -1356,8 +1362,8 @@ export class GroupController {
             this.relayReceipts(current, added, peer);
           }
         }
-        if (frame.paged) void this.sendInventory(current, peer);
-        else void this.reply(current, peer, frame.known, frame.seen, frame.actionKnown);
+        if (frame.paged) this.background(this.sendInventory(current, peer));
+        else this.background(this.reply(current, peer, frame.known, frame.seen, frame.actionKnown));
         return;
       }
       if (frame.type === 'ack') { await this.acknowledge(room, peer, [frame.hash]); return; }

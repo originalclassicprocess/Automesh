@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.5.46 — transfer status, shared music and voice messages (2026-12-06)
+
+Reconcile P2P/node progress and terminal receipts, use one music queue in personal
+and group chats, add card pause and compact mute, and show measured voice
+waveforms in preview/history with localized sender names. Observe background
+group synchronization failures during account shutdown.
+See docs/RELEASE_0_5_46.md.
+
 ## 0.5.45 — backup selection, restore and global search (2026-12-04)
 
 Three backup actions, real content selection, read-only group history archives,

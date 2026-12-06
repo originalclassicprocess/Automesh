@@ -1,3 +1,4 @@
+import {normalizeMessageDetails,type MessageDetails} from '$lib/chat/message-details';
 import {parseGroupArchive,retainArchives,type GroupArchive} from './recovery';
 import { restoreMembershipEvents, type MembershipEvent } from './membership-events';
 import {parseSettingsNotice,type GroupSettingsNotice} from './appearance';
@@ -26,7 +27,8 @@ export function groupPackRequest(value: unknown): GroupPackRequest | undefined {
   const {id,name} = value as GroupPackRequest;
   return digest(id) && typeof name === 'string' && name.length > 0 && name.length <= 64 && !/[\u0000-\u001f\u007f]/.test(name) ? {id,name} : undefined;
 }
-export type GroupPost = { id: string; from: string; text: string; sentAt?: number; replyTo?: string; after?: string[]; forwarded?: true; file?: FileOffer; nodeFile?:GroupFileKey; mentions?: GroupMention[]; action?: GroupAction; packRequest?: GroupPackRequest };
+export function groupVoice(file:FileOffer|null|undefined,voice:unknown){return file&&/^audio\//.test(file.mime)&&file.size<=5*1024*1024?normalizeMessageDetails({voice})?.voice:undefined;}
+export type GroupPost = {voice?:MessageDetails['voice']; id: string; from: string; text: string; sentAt?: number; replyTo?: string; after?: string[]; forwarded?: true; file?: FileOffer; nodeFile?:GroupFileKey; mentions?: GroupMention[]; action?: GroupAction; packRequest?: GroupPackRequest };
 export type GroupNodeStatus = 'stored' | 'delivered' | 'finished' | 'expired' | 'canceled';
 export type GroupRoute = { peer: string; node?: string };
 export type GroupEntry = GroupPost & { hash: string; packet: string; audience?: string[]; epoch?: number; unread?: true; route?: GroupRoute; nodeSince?: number;
@@ -167,6 +169,7 @@ export const validPost = (value: unknown): value is GroupPost => {
   return !!post.text.trim() && post.text.length <= GROUP_TEXT_BYTES && encoder.encode(post.text).length <= GROUP_TEXT_BYTES &&
     (post.packRequest === undefined || !post.file && !!groupPackRequest(post.packRequest)) &&
     (post.file === undefined || groupFileOffer(post.file, post.id) !== null) &&
+    (post.voice===undefined||groupVoice(post.file,post.voice)!==undefined) &&
     (post.nodeFile === undefined || !!post.file && !!parseGroupFileKey(post.nodeFile) && post.nodeFile.attachment.size===post.file.size);
 };
 
@@ -195,6 +198,7 @@ export function restoreGroups(value: unknown): GroupRooms {
       return {
         id:entry.id, from:entry.from, text:entry.text, hash:entry.hash, packet:entry.packet, audience,
         ...(file ? { file } : {}),
+        ...(groupVoice(file,entry.voice)?{voice:groupVoice(file,entry.voice)}:{}),
         ...(file && parseGroupFileKey(entry.nodeFile) ? {nodeFile:parseGroupFileKey(entry.nodeFile)} : {}),
         ...(parseGroupSeal(entry.nodeSeal) ? {nodeSeal:parseGroupSeal(entry.nodeSeal)} : {}),
         ...(entry.nodeStorage&&isValidAccountId(entry.nodeStorage.courier)&&isValidAccountId(entry.nodeStorage.custodian)&&groupTimestamp(entry.nodeStorage.expiresAt)&&

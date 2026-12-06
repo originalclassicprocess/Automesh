@@ -3,16 +3,19 @@
   import { tr as i18n } from '$lib/i18n/language';
   import { formatBytes } from '$lib/application/storage-summary';
   import ChatIcon from '$lib/chat/ChatIcon.svelte';
-  import InlineAudio from '$lib/chat/InlineAudio.svelte';
+  import VoiceAudio from '$lib/chat/VoiceAudio.svelte';
+  import AudioTrackButton from '$lib/chat/AudioTrackButton.svelte';
+  import {isVoiceFile,voiceTitle} from '$lib/chat/voice-presentation';
   import InlineVideo from '$lib/chat/InlineVideo.svelte';
   import StickerPackCard from '$lib/chat/StickerPackCard.svelte';
   import { inlineMediaFor } from '$lib/chat/media-preview';
   import { isStickerPackFile, type PreparedPack } from '$lib/chat/sticker-pack';
+  import type {VoiceInfo} from '$lib/chat/voice-presentation';
   import type { FileOffer } from '$lib/chat/file-transfer';
 
   let { file, load, obtain, download, onReady, openMedia, loadPack, openPack, saveGif,
-    fileReady = false, fileRequested = false, blocked = false, autoplay = false }: {
-    file: FileOffer; load(): Promise<Uint8Array | null>; obtain(): Promise<Uint8Array | null>;
+    voiceInfo=undefined,sender='',playMusic=()=>{},musicActive=false,musicPlaying=false,fileReady = false, fileRequested = false, blocked = false, autoplay = false }: {
+    voiceInfo?:VoiceInfo;sender?:string;playMusic?():void;musicActive?:boolean;musicPlaying?:boolean;file: FileOffer; load(): Promise<Uint8Array | null>; obtain(): Promise<Uint8Array | null>;
     download(): Promise<void>; onReady(): void; openMedia(): void;
     loadPack(): Promise<PreparedPack>; openPack(): void; saveGif(): void;
     fileReady?: boolean; fileRequested?: boolean; blocked?: boolean; autoplay?: boolean;
@@ -107,7 +110,7 @@
     </button>
     {#if !sticker && file.mime === 'image/gif'}<button onclick={saveGif} disabled={blocked}>{$i18n.text('В GIF')}</button>{/if}
   {:else if ready && media?.kind === 'audio'}
-    <InlineAudio load={loadMedia} />
+    {#if isVoiceFile(file,voiceInfo?{voice:voiceInfo}:undefined)}<VoiceAudio load={loadMedia} info={voiceInfo??file.details?.voice} title={voiceTitle(sender,$i18n.text)} />{:else}<AudioTrackButton name={file.name} active={musicActive} playing={musicPlaying} onToggle={playMusic} />{/if}
   {:else if ready && media?.kind === 'video'}
     <InlineVideo load={loadMedia} {autoplay} />
     <button onclick={openMedia}>{$i18n.text('⛶ Открыть видео')}</button>

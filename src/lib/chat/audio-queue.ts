@@ -1,3 +1,4 @@
+import {isVoiceFile} from './voice-presentation';
 import type { ChatEntry } from './session-chats';
 import { inlineMediaFor } from './media-preview';
 
@@ -11,7 +12,7 @@ export type AudioQueueTrack = {
 // VoiceMessage uses this filename convention; those clips stay inline.
 export function isQueueAudio(message: ChatEntry): boolean {
   return !!message.file && inlineMediaFor(message.file)?.kind === 'audio' &&
-    !/^voice-\d{4}-\d{2}-\d{2}T/.test(message.file.name);
+    !isVoiceFile(message.file,message.details);
 }
 
 export function reconcileShuffle(ids: readonly string[], previous: readonly string[], current: string): string[] {

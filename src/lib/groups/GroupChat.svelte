@@ -5,6 +5,7 @@
   import Avatar from '$lib/chat/Avatar.svelte';
   import ChatIcon from '$lib/chat/ChatIcon.svelte';
   import ComposerEmojiToggle from '$lib/chat/ComposerEmojiToggle.svelte';
+  import type {MessageDetails} from '$lib/chat/message-details';
   import VoiceMessage from '$lib/chat/VoiceMessage.svelte';
   import ChatAttachments from '$lib/chat/ChatAttachments.svelte';
   import AvatarEditor from '$lib/chat/AvatarEditor.svelte';
@@ -49,7 +50,7 @@
 
   let { room, self, name, photo, connected, searching, deliveryPhase, fileProgress = () => undefined, blocked, welcomeFailed, contacts, invite, exclude, leave, trackReads, markRead, scroll, jump, accept, send,
     notificationControls, library, loadSticker, manageStickers, sendSticker, autoplay, loadAttachment, obtainAttachment, saveAttachment, previewPack, openPack, saveMedia,
-    canRequestPack, requestPack, answerPack, canMention, openProfile, forward, forwardDone, hide, stop, retry, update, saveDraft, sendVoice, onVoiceBusy = () => {}, updateSettings, sync, direct, back }: {
+    canRequestPack, requestPack, answerPack, canMention, openProfile, forward, forwardDone, hide, stop, retry, update, saveDraft, sendVoice, playAudio=()=>{},audioId='',audioPlaying=false,onVoiceBusy = () => {}, updateSettings, sync, direct, back }: {
     notificationControls?:Snippet; room: GroupRoom; self: string; name(peer: string): string; photo(peer: string): string;
     connected: ReadonlySet<string>; blocked: boolean; welcomeFailed: boolean;
     searching: ReadonlySet<string>; deliveryPhase(hash: string): GroupDeliveryPhase | undefined;
@@ -76,7 +77,7 @@
     stop?(ids:string[]):Promise<void>;retry?(ids:string[]):Promise<void>;
     update(request: GroupActionRequest): Promise<void>;
     saveDraft(value: GroupComposerDraft): Promise<void>;
-    sendVoice(file:File, replyTo?:string):Promise<string>; onVoiceBusy?(busy:boolean):void;
+    playAudio?(id:string):void;audioId?:string;audioPlaying?:boolean;sendVoice(file:File, replyTo?:string,details?:MessageDetails):Promise<string>; onVoiceBusy?(busy:boolean):void;
     updateSettings(title:string,photo:string):Promise<void>;
   } = $props();
   const savedDraft = untrack(() => room.composerDraft);
@@ -754,7 +755,7 @@
               <div class="reply-preview"><small>↩ {$i18n.text('Исходное сообщение удалено или отсутствует на этом устройстве.')}</small></div>
             {/if}
             {#if message.file}
-              <GroupAttachmentCard file={message.file} blocked={blocked}
+              <GroupAttachmentCard file={message.file} voiceInfo={message.voice} sender={name(message.from)} playMusic={()=>playAudio(message.id)} musicActive={audioId===message.id} musicPlaying={audioId===message.id&&audioPlaying} blocked={blocked}
                 load={() => loadAttachment(message.hash)} obtain={() => obtainAttachment(message.hash)}
                 download={() => downloadAttachment(message)} onReady={() => { if (!localFiles.has(message.hash)) localFiles = new Set([...localFiles, message.hash]); }}
                 openMedia={() => galleryId = message.id} loadPack={() => previewPack(message)} openPack={() => openPack(message)}
@@ -894,11 +895,11 @@
     </div>
   </form>
   {/snippet}
-  <VoiceMessage disabled={busy || blocked || updatingKeys}
+  <VoiceMessage sender={name(self)} disabled={busy || blocked || updatingKeys}
     idle={voiceComposer} onBusy={value => { voiceBusy=value; onVoiceBusy(value); }}
-    onFile={async file => {
+    onFile={async (file,details) => {
       const original=replyTo;
-      try { const id=await sendVoice(file,original || undefined); if(replyTo===original)replyTo=''; await tick(); revealMessage(id,'instant'); return true; }
+      try { const id=await sendVoice(file,original || undefined,details); if(replyTo===original)replyTo=''; await tick(); revealMessage(id,'instant'); return true; }
       catch { return false; }
     }} />
   </div>
