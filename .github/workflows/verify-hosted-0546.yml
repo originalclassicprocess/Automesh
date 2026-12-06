@@ -1,0 +1,23 @@
+name: Verify deployed 0.5.46
+on:
+  push:
+    branches: [codex/verify-hosted-0546]
+permissions:
+  contents: read
+  attestations: read
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: dc8806e8c6a0d42828a277191696c86094d38a22
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: '24'
+      - name: Verify signed package and every hosted immutable file
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: node scripts/verify-hosted-app.mjs https://automesh.online v0.5.46
