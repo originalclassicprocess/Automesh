@@ -11,6 +11,7 @@ import { bytesToHex } from '$lib/message/encoding';
 import { verifySignedEnvelope } from '../core/envelopes';
 import { webCryptoEnvironment } from '../core/ports';
 import { SecureSessions } from './secure-session';
+import { decodeAccountAddress } from '../addressing/bech32m.js';
 import { decodeFileChunk, encodeFileChunk, normalizeFileOffer, type FileOffer } from './file-transfer';
 import { encodeChatContent, decodeChatContent, type MessageDetails } from './message-details';
 import { normalizeAvatar } from './avatar';
@@ -125,6 +126,7 @@ export class ChatService {
         const onlinePeer: Peer = { address: peer, transport: this.transport.capabilities.type, lastSeen: Date.now() };
         for (const h of this.peerChangeHandlers) h(onlinePeer, 'joined');
       },
+      { version: decodeAccountAddress(identity.address)?.version ?? 1 },
     );
 
     // Пробрасываем события транспорта наружу
@@ -199,6 +201,9 @@ export class ChatService {
   async connect(peerAddress: string): Promise<void> {
 
     if (!this.identity) throw new Error('not_initialized');
+    const ownVersion = decodeAccountAddress(this.identity.address)?.version;
+    const peerVersion = decodeAccountAddress(peerAddress)?.version;
+    if (ownVersion && peerVersion && ownVersion !== peerVersion) throw new Error('secure_crypto_profile_mismatch');
     this.introduction?.start(peerAddress);
     await this.transport.connect({
       address:   peerAddress,

@@ -2,6 +2,8 @@
 // identity signature and Account ID on every frame before passing it here.
 // This is an application protocol prototype, not an audited Signal implementation.
 
+import { SessionAgreement } from './session-agreement';
+
 const encoder = new TextEncoder();
 const MAGIC = new Uint8Array([0x4d, 0x41, 0x45, 0x01]); // MAE, version 1
 const HELLO = 1;
@@ -10,7 +12,6 @@ const CONFIRM = 3;
 const ACK = 4;
 const DATA = 5;
 const SESSION_ID_LENGTH = 16;
-const PUBLIC_KEY_LENGTH = 65; // uncompressed P-256
 const TAG_LENGTH = 16;
 const HANDSHAKE_TIMEOUT_MS = 12_000;
 // Last encodable DATA counter, inclusive. Reject the following value BEFORE
@@ -43,6 +44,7 @@ interface SessionWaiter {
 }
 
 export class SecureSessions {
+  private readonly agreement: SessionAgreement;
   private sessions = new Map<string, Session>();
   private starts = new Map<string, Promise<void>>();
   private responding = new Set<string>();
@@ -54,7 +56,10 @@ export class SecureSessions {
     private readonly self: string,
     private readonly sendFrame: (peer: string, frame: Uint8Array) => Promise<void>,
     private readonly onReady: (peer: string) => void,
-  ) {}
+    options: { version?: 1 | 2 } = {},
+  ) { this.agreement = new SessionAgreement(options.version ?? 1); }
+
+  private frame(kind: number, ...parts: Uint8Array[]) { return frame(kind, this.agreement.version, ...parts); }
 
   async start(peer: string): Promise<void> {
     if (this.closed) throw new Error('secure_sessions_closed');
@@ -70,8 +75,8 @@ export class SecureSessions {
 
   private async begin(peer: string, generation: number): Promise<void> {
     const id = crypto.getRandomValues(new Uint8Array(SESSION_ID_LENGTH));
-    const localPair = await generatePair();
-    const hello = frame(HELLO, id, await exportPublic(localPair));
+    const localPair = await this.agreement.generate();
+    const hello = this.frame(HELLO, id, await this.agreement.publicKey(localPair));
     if (this.closed || (this.generations.get(peer) ?? 0) !== generation || this.sessions.has(peer)) return;
     const session = this.createSession('hello-sent', id, localPair, hello, peer);
     this.sessions.set(peer, session);
@@ -93,16 +98,16 @@ export class SecureSessions {
     if (this.sessions.get(peer) !== session || !session.sendKey) throw new Error('secure_session_closed');
     if (session.sendSequence < 1n || session.sendSequence > MAX_SEQUENCE) throw new Error('secure_sequence_exhausted');
     const sequence = session.sendSequence++;
-    const ciphertext = await seal(session.sendKey, sequence, DATA, session.id, this.self, peer, plaintext);
+    const ciphertext = await seal(session.sendKey, sequence, DATA, session.id, this.self, peer, plaintext, this.agreement.version);
     if (this.sessions.get(peer) !== session) throw new Error('secure_session_closed');
-    return frame(DATA, session.id, encodeSequence(sequence), ciphertext);
+    return this.frame(DATA, session.id, encodeSequence(sequence), ciphertext);
   }
 
   async receive(peer: string, bytes: Uint8Array): Promise<Uint8Array | null> {
     // ChatService serializes authenticated frames per peer. Do not concurrently
     // call receive() for the same peer: validation and decryption await WebCrypto.
     if (this.closed) throw new Error('secure_sessions_closed');
-    const kind = readKind(bytes);
+    const kind = readKind(bytes, this.agreement.version);
     if (kind === HELLO) {
       await this.receiveHello(peer, bytes);
       return null;
@@ -126,7 +131,7 @@ export class SecureSessions {
     }
     const sequence = decodeSequence(bytes.slice(21, 29));
     if (sequence < session.receiveSequence || sequence === 0n) throw new Error('secure_message_replay_or_order');
-    const plaintext = await open(session.receiveKey, sequence, DATA, session.id, peer, this.self, bytes.slice(29));
+    const plaintext = await open(session.receiveKey, sequence, DATA, session.id, peer, this.self, bytes.slice(29), this.agreement.version);
     if (this.sessions.get(peer) !== session) { plaintext.fill(0); throw new Error('secure_session_closed'); }
     session.receiveSequence = sequence + 1n;
     return plaintext;
@@ -156,7 +161,7 @@ export class SecureSessions {
   }
 
   private async receiveHello(peer: string, bytes: Uint8Array): Promise<void> {
-    if (this.self <= peer || bytes.length !== 21 + PUBLIC_KEY_LENGTH) throw new Error('secure_hello_invalid');
+    if (this.self <= peer || bytes.length !== 21 + this.agreement.publicKeyBytes) throw new Error('secure_hello_invalid');
     if (this.sessions.has(peer) || this.responding.has(peer)) {
       // A duplicate/replayed hello may not replace an authenticated live session.
       throw new Error('secure_hello_duplicate');
@@ -165,11 +170,11 @@ export class SecureSessions {
     const generation = this.generations.get(peer) ?? 0;
     try {
       const id = bytes.slice(5, 21);
-      const localPair = await generatePair();
       const helloHash = new Uint8Array(await crypto.subtle.digest('SHA-256', buffer(bytes)));
-      const welcome = frame(WELCOME, id, helloHash, await exportPublic(localPair));
-      if (this.closed || (this.generations.get(peer) ?? 0) !== generation) return;
-      const session = this.createSession('welcome-sent', id, localPair, bytes.slice(), peer);
+      const exchange = await this.agreement.respond(bytes.slice(21));
+      const welcome = this.frame(WELCOME, id, helloHash, exchange.response);
+      if (this.closed || (this.generations.get(peer) ?? 0) !== generation) { exchange.secret.fill(0); return; }
+      const session = this.createSession('welcome-sent', id, undefined, bytes.slice(), peer);
       session.welcome = welcome;
       this.sessions.set(peer, session);
       const waiter = this.waiters.get(peer);
@@ -179,7 +184,7 @@ export class SecureSessions {
         waiter.resolve(session);
       }
       try {
-        await this.deriveKeys(peer, session, bytes.slice(21));
+        await this.deriveKeys(peer, session, exchange.secret);
         if (this.sessions.get(peer) !== session) return;
         await this.sendFrame(peer, welcome);
       } catch (error) {
@@ -187,36 +192,38 @@ export class SecureSessions {
           this.drop(peer, error instanceof Error ? error : new Error('secure_handshake_failed'));
         }
         throw error;
-      }
+      } finally { exchange.secret.fill(0); }
     } finally {
       this.responding.delete(peer);
     }
   }
 
   private async receiveWelcome(peer: string, session: Session, bytes: Uint8Array): Promise<void> {
-    if (this.self >= peer || session.phase !== 'hello-sent' || bytes.length !== 21 + 32 + PUBLIC_KEY_LENGTH) {
+    if (this.self >= peer || session.phase !== 'hello-sent' || bytes.length !== 21 + 32 + this.agreement.responseBytes) {
       throw new Error('secure_welcome_invalid');
     }
     const helloHash = new Uint8Array(await crypto.subtle.digest('SHA-256', buffer(session.hello)));
     if (!equal(bytes.slice(21, 53), helloHash)) throw new Error('secure_welcome_mismatch');
     session.welcome = bytes.slice();
-    await this.deriveKeys(peer, session, bytes.slice(53));
+    if (!session.localPair) throw new Error('secure_ephemeral_key_unavailable');
+    const secret = await this.agreement.finish(session.localPair, bytes.slice(53));
+    try { await this.deriveKeys(peer, session, secret); } finally { secret.fill(0); }
     if (this.sessions.get(peer) !== session) return;
     session.phase = 'confirm-sent';
-    const proof = await seal(session.sendKey!, 0n, CONFIRM, session.id, this.self, peer, encoder.encode('confirm'));
+    const proof = await seal(session.sendKey!, 0n, CONFIRM, session.id, this.self, peer, encoder.encode('confirm'), this.agreement.version);
     if (this.sessions.get(peer) !== session) return;
-    await this.sendFrame(peer, frame(CONFIRM, session.id, proof));
+    await this.sendFrame(peer, this.frame(CONFIRM, session.id, proof));
   }
 
   private async receiveConfirm(peer: string, session: Session, bytes: Uint8Array): Promise<void> {
     if (this.self <= peer || session.phase !== 'welcome-sent' || bytes.length !== 21 + 7 + TAG_LENGTH || !session.receiveKey) {
       throw new Error('secure_confirm_invalid');
     }
-    const proof = await open(session.receiveKey, 0n, CONFIRM, session.id, peer, this.self, bytes.slice(21));
+    const proof = await open(session.receiveKey, 0n, CONFIRM, session.id, peer, this.self, bytes.slice(21), this.agreement.version);
     if (!equal(proof, encoder.encode('confirm'))) throw new Error('secure_confirm_mismatch');
-    const ack = await seal(session.sendKey!, 0n, ACK, session.id, this.self, peer, encoder.encode('ready'));
+    const ack = await seal(session.sendKey!, 0n, ACK, session.id, this.self, peer, encoder.encode('ready'), this.agreement.version);
     if (this.sessions.get(peer) !== session) return;
-    await this.sendFrame(peer, frame(ACK, session.id, ack));
+    await this.sendFrame(peer, this.frame(ACK, session.id, ack));
     if (this.sessions.get(peer) !== session) return;
     this.makeReady(peer, session);
   }
@@ -225,25 +232,22 @@ export class SecureSessions {
     if (this.self >= peer || session.phase !== 'confirm-sent' || bytes.length !== 21 + 5 + TAG_LENGTH || !session.receiveKey) {
       throw new Error('secure_ack_invalid');
     }
-    const proof = await open(session.receiveKey, 0n, ACK, session.id, peer, this.self, bytes.slice(21));
+    const proof = await open(session.receiveKey, 0n, ACK, session.id, peer, this.self, bytes.slice(21), this.agreement.version);
     if (!equal(proof, encoder.encode('ready'))) throw new Error('secure_ack_mismatch');
     if (this.sessions.get(peer) !== session) return;
     this.makeReady(peer, session);
   }
 
-  private async deriveKeys(peer: string, session: Session, remoteBytes: Uint8Array): Promise<void> {
-    if (!session.localPair) throw new Error('secure_ephemeral_key_unavailable');
-    const remote = await crypto.subtle.importKey('raw', buffer(remoteBytes), { name: 'ECDH', namedCurve: 'P-256' }, false, []);
-    const secret = await crypto.subtle.deriveBits({ name: 'ECDH', public: remote }, session.localPair.privateKey, 256);
+  private async deriveKeys(peer: string, session: Session, secret: Uint8Array): Promise<void> {
     try {
       const context = encoder.encode(JSON.stringify([
-        'MeshAutonomy online E2EE v1',
+        this.agreement.context,
         this.self < peer ? this.self : peer,
         this.self < peer ? peer : this.self,
       ]));
       const transcript = join(context, session.hello, session.welcome!);
       const salt = await crypto.subtle.digest('SHA-256', buffer(transcript));
-      const material = await crypto.subtle.importKey('raw', secret, 'HKDF', false, ['deriveKey']);
+      const material = await crypto.subtle.importKey('raw', buffer(secret), 'HKDF', false, ['deriveKey']);
       const lowToHigh = await crypto.subtle.deriveKey(
         { name: 'HKDF', hash: 'SHA-256', salt, info: buffer(encoder.encode('low-to-high')) },
         material, { name: 'AES-GCM', length: 256 }, false, ['encrypt', 'decrypt'],
@@ -255,10 +259,10 @@ export class SecureSessions {
       if (this.sessions.get(peer) !== session) return;
       session.sendKey = this.self < peer ? lowToHigh : highToLow;
       session.receiveKey = this.self < peer ? highToLow : lowToHigh;
-    } finally { new Uint8Array(secret).fill(0); }
+    } finally { secret.fill(0); }
   }
 
-  private createSession(phase: Phase, id: Uint8Array, localPair: CryptoKeyPair, hello: Uint8Array, peer: string): Session {
+  private createSession(phase: Phase, id: Uint8Array, localPair: CryptoKeyPair | undefined, hello: Uint8Array, peer: string): Session {
     let resolveReady!: () => void;
     let rejectReady!: (error: Error) => void;
     const ready = new Promise<void>((resolve, reject) => { resolveReady = resolve; rejectReady = reject; });
@@ -292,14 +296,14 @@ export class SecureSessions {
   }
 }
 
-function readKind(bytes: Uint8Array): number {
-  if (bytes.length < 21 || !equal(bytes.slice(0, 4), MAGIC) || bytes[4] < HELLO || bytes[4] > DATA) {
+function readKind(bytes: Uint8Array, version: 1 | 2): number {
+  if (bytes.length < 21 || !equal(bytes.slice(0, 3), MAGIC.slice(0, 3)) || bytes[3] !== version || bytes[4] < HELLO || bytes[4] > DATA) {
     throw new Error('secure_frame_invalid');
   }
   return bytes[4];
 }
 
-function frame(kind: number, ...parts: Uint8Array[]): Uint8Array { return join(MAGIC, new Uint8Array([kind]), ...parts); }
+function frame(kind: number, version: 1 | 2, ...parts: Uint8Array[]): Uint8Array { return join(MAGIC.slice(0, 3), new Uint8Array([version, kind]), ...parts); }
 function join(...parts: Uint8Array[]): Uint8Array {
   const result = new Uint8Array(parts.reduce((sum, part) => sum + part.length, 0));
   let offset = 0;
@@ -314,12 +318,6 @@ function equal(a: Uint8Array, b: Uint8Array): boolean {
 }
 function buffer(bytes: Uint8Array): ArrayBuffer {
   return bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength) as ArrayBuffer;
-}
-async function generatePair(): Promise<CryptoKeyPair> {
-  return crypto.subtle.generateKey({ name: 'ECDH', namedCurve: 'P-256' }, false, ['deriveBits']);
-}
-async function exportPublic(pair: CryptoKeyPair): Promise<Uint8Array> {
-  return new Uint8Array(await crypto.subtle.exportKey('raw', pair.publicKey));
 }
 function encodeSequence(value: bigint): Uint8Array {
   requireSequence(value);
@@ -341,19 +339,19 @@ function nonce(sequence: bigint): Uint8Array {
 function requireSequence(sequence: bigint): void {
   if (sequence < 0n || sequence > MAX_SEQUENCE) throw new Error('secure_sequence_exhausted');
 }
-function associatedData(kind: number, id: Uint8Array, from: string, to: string, sequence: bigint): Uint8Array {
-  return join(frame(kind, id, encodeSequence(sequence)), encoder.encode(JSON.stringify([from, to])));
+function associatedData(kind: number, id: Uint8Array, from: string, to: string, sequence: bigint, version: 1 | 2): Uint8Array {
+  return join(frame(kind, version, id, encodeSequence(sequence)), encoder.encode(JSON.stringify([from, to])));
 }
-async function seal(key: CryptoKey, sequence: bigint, kind: number, id: Uint8Array, from: string, to: string, plaintext: Uint8Array): Promise<Uint8Array> {
+async function seal(key: CryptoKey, sequence: bigint, kind: number, id: Uint8Array, from: string, to: string, plaintext: Uint8Array, version: 1 | 2): Promise<Uint8Array> {
   const cipher = await crypto.subtle.encrypt(
-    { name: 'AES-GCM', iv: buffer(nonce(sequence)), additionalData: buffer(associatedData(kind, id, from, to, sequence)) },
+    { name: 'AES-GCM', iv: buffer(nonce(sequence)), additionalData: buffer(associatedData(kind, id, from, to, sequence, version)) },
     key, buffer(plaintext),
   );
   return new Uint8Array(cipher);
 }
-async function open(key: CryptoKey, sequence: bigint, kind: number, id: Uint8Array, from: string, to: string, cipher: Uint8Array): Promise<Uint8Array> {
+async function open(key: CryptoKey, sequence: bigint, kind: number, id: Uint8Array, from: string, to: string, cipher: Uint8Array, version: 1 | 2): Promise<Uint8Array> {
   return new Uint8Array(await crypto.subtle.decrypt(
-    { name: 'AES-GCM', iv: buffer(nonce(sequence)), additionalData: buffer(associatedData(kind, id, from, to, sequence)) },
+    { name: 'AES-GCM', iv: buffer(nonce(sequence)), additionalData: buffer(associatedData(kind, id, from, to, sequence, version)) },
     key, buffer(cipher),
   ));
 }

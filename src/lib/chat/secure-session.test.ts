@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
 import { SecureSessions } from './secure-session';
 
-function pair() {
+function pair(version: 1 | 2 = 1) {
   const ready: string[] = [];
   const wire: Array<{ from: string; to: string; bytes: Uint8Array }> = [];
   let alice!: SecureSessions;
@@ -9,22 +9,22 @@ function pair() {
   alice = new SecureSessions('alice', async (to, bytes) => {
     wire.push({ from: 'alice', to, bytes: bytes.slice() });
     queueMicrotask(() => { void bob.receive('alice', bytes).catch(() => {}); });
-  }, () => ready.push('alice'));
+  }, () => ready.push('alice'), { version });
   bob = new SecureSessions('bob', async (to, bytes) => {
     wire.push({ from: 'bob', to, bytes: bytes.slice() });
     queueMicrotask(() => { void alice.receive('bob', bytes).catch(() => {}); });
-  }, () => ready.push('bob'));
+  }, () => ready.push('bob'), { version });
   return { alice, bob, wire, ready };
 }
 
-describe('authenticated online session keys', () => {
+describe.each([1, 2] as const)('authenticated online session keys v%s', version => {
   it('rejects a self handshake immediately instead of retaining an impossible waiter', async () => {
     const session = new SecureSessions('self', async () => { throw new Error('unexpected_network'); }, () => {});
     try { await expect(session.encrypt('self', new Uint8Array([1]))).rejects.toThrow('secure_invalid_peer'); }
     finally { session.close(); }
   });
   it('separates directional keys, reserves nonce zero and never wraps the data counter', async () => {
-    const { alice, bob, ready } = pair();
+    const { alice, bob, ready } = pair(version);
     const encrypt = vi.spyOn(crypto.subtle, 'encrypt');
     try {
       await alice.start('bob');
@@ -56,7 +56,7 @@ describe('authenticated online session keys', () => {
   });
 
   it('reserves different counters before concurrent encryption awaits complete', async () => {
-    const { alice, bob, ready } = pair();
+    const { alice, bob, ready } = pair(version);
     try {
       await alice.start('bob');
       await vi.waitFor(() => expect(ready).toHaveLength(2));
@@ -70,7 +70,7 @@ describe('authenticated online session keys', () => {
   });
 
   it('fails closed on an invalid DATA counter without encrypting under the proof nonce', async () => {
-    const { alice, bob, ready } = pair();
+    const { alice, bob, ready } = pair(version);
     try {
       await alice.start('bob');
       await vi.waitFor(() => expect(ready).toHaveLength(2));
@@ -87,7 +87,7 @@ describe('authenticated online session keys', () => {
   });
 
   it('rejects every replayed handshake phase without another proof encryption', async () => {
-    const { alice, bob, wire, ready } = pair();
+    const { alice, bob, wire, ready } = pair(version);
     try {
       await alice.start('bob');
       await vi.waitFor(() => expect(ready).toHaveLength(2));
@@ -104,7 +104,7 @@ describe('authenticated online session keys', () => {
   });
 
   it('releases ephemeral private references and rejects reflection and old-session frames', async () => {
-    const { alice, bob, wire, ready } = pair();
+    const { alice, bob, wire, ready } = pair(version);
     await alice.start('bob');
     await vi.waitFor(() => expect(ready).toHaveLength(2));
     const sessions = (alice as unknown as { sessions: Map<string, { localPair?: CryptoKeyPair }> }).sessions;
@@ -120,7 +120,7 @@ describe('authenticated online session keys', () => {
     alice.close(); bob.close();
   });
   it('establishes a session and encrypts text with distinct wire bytes', async () => {
-    const { alice, bob, wire, ready } = pair();
+    const { alice, bob, wire, ready } = pair(version);
     await alice.start('bob');
     await vi.waitFor(() => expect(ready).toHaveLength(2));
     const plaintext = new TextEncoder().encode('private message');
@@ -132,7 +132,7 @@ describe('authenticated online session keys', () => {
   });
 
   it('rejects ciphertext changes and replayed sequence numbers', async () => {
-    const { alice, bob, ready } = pair();
+    const { alice, bob, ready } = pair(version);
     await alice.start('bob');
     await vi.waitFor(() => expect(ready).toHaveLength(2));
     const frame = await alice.encrypt('bob', new TextEncoder().encode('secret'));
@@ -145,7 +145,7 @@ describe('authenticated online session keys', () => {
   });
 
   it('rejects old plaintext frames and a second hello during an active session', async () => {
-    const { alice, bob, wire, ready } = pair();
+    const { alice, bob, wire, ready } = pair(version);
     await alice.start('bob');
     await vi.waitFor(() => expect(ready).toHaveLength(2));
     await expect(bob.receive('alice', new TextEncoder().encode('old plaintext'))).rejects.toThrow('secure_frame_invalid');
@@ -172,7 +172,7 @@ describe('authenticated online session keys', () => {
   });
 
   it('queues a responder message until the initiator completes the handshake', async () => {
-    const { alice, bob, ready } = pair();
+    const { alice, bob, ready } = pair(version);
     const pending = bob.encrypt('alice', new TextEncoder().encode('early message'));
     await alice.start('bob');
     const encrypted = await pending;
@@ -184,7 +184,7 @@ describe('authenticated online session keys', () => {
   });
 
   it('coalesces concurrent attempts to start the same peer session', async () => {
-    const { alice, bob, wire, ready } = pair();
+    const { alice, bob, wire, ready } = pair(version);
     await Promise.all([alice.start('bob'), alice.start('bob'), alice.start('bob')]);
     await vi.waitFor(() => expect(ready).toHaveLength(2));
     expect(wire.filter((item) => item.from === 'alice' && item.bytes[4] === 1)).toHaveLength(1);

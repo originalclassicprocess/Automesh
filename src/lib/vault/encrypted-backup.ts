@@ -1,7 +1,8 @@
 import { mnemonicToSeed, validateMnemonic } from '@scure/bip39';
 import { wordlist } from '@scure/bip39/wordlists/english.js';
 import { deriveIdentitySeed } from '$lib/identity/namespace';
-import { WebCryptoIdentity } from '$lib/identity/webcrypto';
+import { createVersionedIdentity } from '$lib/identity/versioned';
+import { decodeAccountAddress } from '$lib/addressing/bech32m.js';
 import { getAccountId } from '$lib/addressing/address';
 import { bytesToHex } from '$lib/message/encoding';
 import { profileRegistrySnapshot, type ProfileRegistry } from '$lib/core/profiles';
@@ -11,14 +12,14 @@ import type { FullBackupContents } from '$lib/backup/full-backup';
 export const MAX_BACKUP_BYTES = 128 * 1024;
 const ITERATIONS = 600_000;
 const encoder = new TextEncoder();
-const aadFor = (version: 1 | 2) => encoder.encode(`Automesh account backup v${version}:PBKDF2-SHA256-600000:AES-256-GCM`);
+const aadFor = (version: 1 | 2 | 3) => encoder.encode(`Automesh account backup v${version}:PBKDF2-SHA256-600000:AES-256-GCM`);
 const toBuffer = (bytes: Uint8Array) => new Uint8Array(bytes).buffer as ArrayBuffer;
 const encode = (bytes: Uint8Array) => {
   let text = '';
   for (let offset = 0; offset < bytes.length; offset += 4096) text += String.fromCharCode(...bytes.subarray(offset, offset + 4096));
   return btoa(text);
 };
-export interface OpenedBackup { seed: Uint8Array; accountId: string; nickname: string; profiles?: ProfileRegistry; full?: FullBackupContents }
+export interface OpenedBackup { seed: Uint8Array; accountId: string; nickname: string; identityVersion?: 2; profiles?: ProfileRegistry; full?: FullBackupContents }
 function decode(value: unknown, length?: number): Uint8Array {
   if (typeof value !== 'string' || value.length > MAX_BACKUP_BYTES || !/^[A-Za-z0-9+/]*={0,2}$/.test(value)) throw new Error('backup_invalid');
   const bytes = Uint8Array.from(atob(value), (character) => character.charCodeAt(0));
@@ -36,15 +37,16 @@ async function keyFor(password: string, salt: Uint8Array): Promise<CryptoKey> {
   } finally { bytes.fill(0); new Uint8Array(input).fill(0); }
 }
 
-async function idFor(phrase: string): Promise<string> {
+async function idFor(phrase: string, version: 1 | 2 = 1): Promise<string> {
+  if (version === 2) (await import('../identity/post-quantum-account')).assertPostQuantumMnemonic(phrase);
   const master = await mnemonicToSeed(phrase);
   let derived: Uint8Array | undefined;
-  const identity = new WebCryptoIdentity();
+  const identity = await createVersionedIdentity(version);
   try {
-    derived = await deriveIdentitySeed(master);
+    derived = await deriveIdentitySeed(master, version);
     const result = await identity.fromSeed(derived);
     return await getAccountId(bytesToHex(result.publicKey));
-  } finally { identity.dispose(); master.fill(0); derived?.fill(0); }
+  } finally { identity.dispose?.(); master.fill(0); derived?.fill(0); }
 }
 
 async function checkedProfiles(phrase: string, accountId: string, value: unknown): Promise<ProfileRegistry> {
@@ -62,13 +64,18 @@ function cleanNickname(nickname: unknown): string {
 export async function createEncryptedBackup(seed: Uint8Array, password: string, accountId: string, nickname = '', profiles?: ProfileRegistry): Promise<string> {
   if (password.length < 8) throw new Error('backup_password_short');
   const snapshot = profiles === undefined ? undefined : profileRegistrySnapshot(profiles);
+  const identityVersion = decodeAccountAddress(accountId)?.version;
+  if (!identityVersion) throw new Error('backup_account_mismatch');
+  // Full profile derivation is a separate migration gate. Do not silently drop it.
+  if (identityVersion === 2 && snapshot) throw new Error('backup_pq_profiles_not_supported');
   const phrase = new TextDecoder('utf-8', { fatal: true }).decode(seed);
-  if (!validateMnemonic(phrase, wordlist) || await idFor(phrase) !== accountId) throw new Error('backup_account_mismatch');
+  if (!validateMnemonic(phrase, wordlist) || await idFor(phrase, identityVersion) !== accountId) throw new Error('backup_account_mismatch');
   const verifiedProfiles = snapshot ? await checkedProfiles(phrase, accountId, snapshot) : undefined;
-  const version = verifiedProfiles ? 2 : 1;
+  const version = identityVersion === 2 ? 3 : verifiedProfiles ? 2 : 1;
   const salt = crypto.getRandomValues(new Uint8Array(16));
   const iv = crypto.getRandomValues(new Uint8Array(12));
-  const plaintext = encoder.encode(JSON.stringify({ version, derivation: 'mesh/identity/v1',
+  const plaintext = encoder.encode(JSON.stringify({ version, derivation: identityVersion === 1 ? 'mesh/identity/v1' : 'mesh/identity/v2',
+    ...(identityVersion === 2 ? { identityVersion: 2 } : {}),
     seed: phrase, accountId, nickname: cleanNickname(nickname), createdAt: new Date().toISOString(),
     ...(verifiedProfiles ? { profiles: verifiedProfiles } : {}) }));
   if (plaintext.length > (version === 1 ? 4080 : 66 * 1024 - 16)) { plaintext.fill(0); throw new Error('backup_too_large'); }
@@ -82,12 +89,16 @@ export async function createEncryptedBackup(seed: Uint8Array, password: string, 
   } finally { plaintext.fill(0); new Uint8Array(input).fill(0); }
 }
 
-export async function openEncryptedBackup(serialized: string, password: string, expectedAccountId = ''): Promise<OpenedBackup> {
+export async function openEncryptedBackup(serialized: string, password: string, expectedAccountId = '',
+  options: { allowPostQuantum?: boolean } = {}): Promise<OpenedBackup> {
   if (encoder.encode(serialized).byteLength > MAX_BACKUP_BYTES) throw new Error('backup_too_large');
   let raw: Record<string, unknown>;
   try { raw = JSON.parse(serialized); } catch { throw new Error('backup_invalid'); }
+  // Existing UI cannot initialize a v2 profile yet: it must fail before import,
+  // rather than recover this seed as a different classical account.
+  if (raw?.version === 3 && !options.allowPostQuantum) throw new Error('backup_identity_update_required');
   if (!raw || typeof raw !== 'object' || Array.isArray(raw) || raw.format !== 'automesh-account-backup' ||
-      (raw.version !== 1 && raw.version !== 2) || raw.kdf !== 'PBKDF2-SHA256' || raw.iterations !== ITERATIONS || raw.encryption !== 'AES-256-GCM' ||
+      (raw.version !== 1 && raw.version !== 2 && raw.version !== 3) || raw.kdf !== 'PBKDF2-SHA256' || raw.iterations !== ITERATIONS || raw.encryption !== 'AES-256-GCM' ||
       Object.keys(raw).sort().join(',') !== 'ciphertext,encryption,format,iterations,iv,kdf,salt,version') throw new Error('backup_invalid');
   const version = raw.version;
   if (version === 1 && encoder.encode(serialized).byteLength > 16 * 1024) throw new Error('backup_too_large');
@@ -102,14 +113,18 @@ export async function openEncryptedBackup(serialized: string, password: string, 
   } catch { throw new Error('backup_cannot_decrypt'); }
   try {
     const payload = JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(bytes));
-    if (!payload || payload.version !== version || payload.derivation !== 'mesh/identity/v1' ||
+    const identityVersion = version === 3 ? 2 : 1;
+    if (!payload || payload.version !== version || payload.derivation !== `mesh/identity/v${identityVersion}` ||
+        (version === 3 && payload.identityVersion !== 2) ||
         typeof payload.seed !== 'string' || payload.seed.length > 512 || !validateMnemonic(payload.seed, wordlist) ||
-        typeof payload.accountId !== 'string' || await idFor(payload.seed) !== payload.accountId ||
+        typeof payload.accountId !== 'string' || await idFor(payload.seed, identityVersion) !== payload.accountId ||
         typeof payload.createdAt !== 'string' || !Number.isFinite(Date.parse(payload.createdAt))) throw new Error('backup_invalid');
     if (expectedAccountId && payload.accountId !== expectedAccountId) throw new Error('backup_wrong_account');
-    if (Object.keys(payload).sort().join(',') !== (version === 1 ? 'accountId,createdAt,derivation,nickname,seed,version' : 'accountId,createdAt,derivation,nickname,profiles,seed,version')) throw new Error('backup_invalid');
+    if (Object.keys(payload).sort().join(',') !== (version === 1 ? 'accountId,createdAt,derivation,nickname,seed,version' :
+      version === 2 ? 'accountId,createdAt,derivation,nickname,profiles,seed,version' : 'accountId,createdAt,derivation,identityVersion,nickname,seed,version')) throw new Error('backup_invalid');
     const profiles = version === 2 ? await checkedProfiles(payload.seed, payload.accountId, payload.profiles) : undefined;
-    return { seed: encoder.encode(payload.seed), accountId: payload.accountId, nickname: cleanNickname(payload.nickname), ...(profiles ? { profiles } : {}) };
+    return { seed: encoder.encode(payload.seed), accountId: payload.accountId, nickname: cleanNickname(payload.nickname),
+      ...(identityVersion === 2 ? { identityVersion: 2 as const } : {}), ...(profiles ? { profiles } : {}) };
   } finally { bytes.fill(0); }
 }
 

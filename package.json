@@ -55,6 +55,7 @@
     "svelte": "^5.55.2",
     "svelte-check": "^4.4.6",
     "ts-mls": "1.6.4",
+    "ts-mls-pq": "npm:ts-mls@2.0.0",
     "typescript": "^6.0.2",
     "vite": "^8.3.6",
     "vitest": "^4.1.12",
@@ -63,12 +64,17 @@
   "overrides": {
     "cookie": "^0.7.2",
     "ts-mls": {
-      "@noble/curves": "$@noble/curves"
+      "@noble/curves": "$@noble/curves",
+      "@noble/post-quantum": "$@noble/post-quantum",
+      "@hpke/hybridkem-x-wing": "$@hpke/hybridkem-x-wing",
+      "@noble/ciphers": "2.4.0"
     }
   },
   "dependencies": {
-    "@noble/curves": "^2.2.0",
-    "@noble/hashes": "^2.2.0",
+    "@hpke/hybridkem-x-wing": "0.7.1",
+    "@noble/curves": "2.4.0",
+    "@noble/hashes": "2.4.0",
+    "@noble/post-quantum": "0.7.1",
     "@scure/bip39": "^2.2.0",
     "jsqr": "^1.4.0",
     "qrcode": "^1.5.4",

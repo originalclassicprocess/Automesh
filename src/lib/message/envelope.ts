@@ -1,12 +1,15 @@
 import type { TransportMessage } from './types';
 import type { IdentityProvider } from '../identity/identity';
+import { identityKeyVersion, identitySignatureVersion } from '../identity/profile';
+import { verifyIdentitySignature } from '../identity/signatures';
 
 export async function verify(
   data:      Uint8Array,
   signature: Uint8Array,
-  publicKey: CryptoKey
+  publicKey: CryptoKey | Uint8Array
 ): Promise<boolean> {
   try {
+    if (publicKey instanceof Uint8Array) return await verifyIdentitySignature(publicKey, data, signature);
     return await crypto.subtle.verify(
       { name: 'ECDSA', hash: 'SHA-256' },
       publicKey,
@@ -24,7 +27,10 @@ export async function exportPublicKeyFromProvider(
   return provider.getPublicKeyBytes();
 }
 
-export async function importPublicKey(bytes: Uint8Array): Promise<CryptoKey> {
+export async function importPublicKey(bytes: Uint8Array): Promise<CryptoKey | Uint8Array> {
+  const version = identityKeyVersion(bytes);
+  if (version === null) throw new Error('invalid_public_key');
+  if (version === 2) return bytes.slice();
   return crypto.subtle.importKey(
     'raw',
     toBuffer(bytes),
@@ -59,8 +65,7 @@ export function parsePayload(payload: Uint8Array): {
   const view      = new DataView(payload.buffer, payload.byteOffset, payload.byteLength);
   const pubKeyLen = view.getUint16(0, true);
 
-  // WebCrypto raw P-256 public keys use the uncompressed 65-byte form.
-  if (pubKeyLen !== 65 || 2 + pubKeyLen > payload.byteLength) {
+  if (2 + pubKeyLen > payload.byteLength || identityKeyVersion(payload.subarray(2, 2 + pubKeyLen)) === null) {
     throw new Error('invalid_public_key_payload');
   }
 
@@ -115,8 +120,7 @@ export function isValidTransportMessage(msg: TransportMessage, now = Date.now())
     msg.from.length <= 128 &&
     msg.payload instanceof Uint8Array &&
     msg.signature instanceof Uint8Array &&
-    msg.signature.byteLength > 0 &&
-    msg.signature.byteLength <= 128 &&
+    ((msg.signature.byteLength > 0 && msg.signature.byteLength <= 128) || identitySignatureVersion(msg.signature) === 2) &&
     typeof msg.messageId === 'string' &&
     msg.messageId.length > 0 &&
     msg.messageId.length <= 128 &&

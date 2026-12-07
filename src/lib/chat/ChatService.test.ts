@@ -2,6 +2,7 @@ import { describe, expect, it, vi } from 'vitest';
 
 import { getAccountId } from '$lib/addressing/address';
 import { WebCryptoIdentity } from '$lib/identity/webcrypto';
+import { PostQuantumIdentity } from '$lib/identity/post-quantum';
 import { bytesToHex } from '$lib/message/encoding';
 import { buildSignInput, importPublicKey, parsePayload, verify } from '$lib/message/envelope';
 import {CourierController} from '$lib/node/courier-controller';
@@ -80,9 +81,9 @@ class TestTransport implements Transport {
   }
 }
 
-async function connectedPair() {
-  const senderIdentity = await createIdentity(1);
-  const receiverIdentity = await createIdentity(2);
+async function connectedPair(version: 1 | 2 = 1) {
+  const senderIdentity = await createIdentity(1, version);
+  const receiverIdentity = await createIdentity(2, version);
   const senderTransport = new TestTransport();
   const receiverTransport = new TestTransport();
   senderTransport.peer = receiverTransport;
@@ -99,11 +100,11 @@ async function connectedPair() {
   return { senderIdentity, receiverIdentity, senderTransport, receiverTransport, sender, receiver };
 }
 
-async function createIdentity(lastByte: number) {
+async function createIdentity(lastByte: number, version: 1 | 2 = 1) {
   const seed = new Uint8Array(32);
   seed[31] = lastByte;
 
-  const provider = new WebCryptoIdentity();
+  const provider = version === 1 ? new WebCryptoIdentity() : new PostQuantumIdentity();
   const identity = await provider.fromSeed(seed);
   const address = await getAccountId(bytesToHex(identity.publicKey));
 
@@ -747,4 +748,50 @@ it.each([0,17])('replenishes a depleted key cache with %s remaining in the oppos
   const count=as.keys.length;now+=6000;await a.publish(f.receiverIdentity.address);await a.settled();await b.settled();expect(as.keys).toHaveLength(count);
   expect(messages).toHaveLength(0);node.provider.dispose();
  }finally{a.stop();b.stop();await a.settled();await b.settled();clock.mockRestore();await f.sender.disconnect();await f.receiver.disconnect();}
+});
+
+describe('post-quantum ChatService integration', () => {
+  it('uses the existing chat queue and receipts with hybrid sessions and composite identities', async () => {
+    const p = await connectedPair(2);
+    const received: ChatMessage[] = [], receipts: string[] = [];
+    p.receiver.onMessage(message => { received.push(message); });
+    p.sender.onReceipt((_peer, id) => receipts.push(id));
+    try {
+      const ids = Array.from({ length: 3 }, () => crypto.randomUUID());
+      await Promise.all(ids.map((id, i) => p.sender.send(`PQ message ${i}`, p.receiverIdentity.address, id)));
+      await vi.waitFor(() => expect(receipts).toHaveLength(3), { timeout: 5000 });
+      expect(received.map(message => message.id)).toEqual(ids);
+      expect(received.map(message => message.text)).toEqual(['PQ message 0', 'PQ message 1', 'PQ message 2']);
+      expect(received.every(message => message.verified)).toBe(true);
+      expect(p.senderTransport.sentMessages.every(message => message.signature.length === 3378)).toBe(true);
+      expect(new TextDecoder().decode(p.senderTransport.sentMessages[0].payload.slice(2024, 2028))).toBe('MAE\u0002');
+    } finally { await p.sender.disconnect(); await p.receiver.disconnect(); p.senderIdentity.provider.dispose(); p.receiverIdentity.provider.dispose(); }
+  });
+
+  it('transfers file chunks through the same encrypted channel without plaintext chat rows', async () => {
+    const p = await connectedPair(2), chunks: Uint8Array[] = [], controls: string[] = [], rows: ChatMessage[] = [];
+    const id = crypto.randomUUID(), file = new Uint8Array(16000).fill(37);
+    p.receiver.onFileChunk((_peer, key, index, bytes) => { expect(key).toBe(id); expect(index).toBe(chunks.length); chunks.push(bytes); });
+    p.receiver.onMessage(message => { rows.push(message); });
+    p.sender.onFileControl((_peer, key, action) => { expect(key).toBe(id); controls.push(action); });
+    try {
+      await p.sender.sendFileChunk(id, 0, file, p.receiverIdentity.address);
+      await p.sender.sendFileChunk(id, 1, file, p.receiverIdentity.address);
+      await vi.waitFor(() => expect(chunks).toHaveLength(2), { timeout: 5000 });
+      expect(chunks).toEqual([file, file]);
+      await p.receiver.sendFileControl('received', id, p.senderIdentity.address);
+      await vi.waitFor(() => expect(controls).toEqual(['received']), { timeout: 5000 });
+      expect(rows).toHaveLength(0);
+    } finally { await p.sender.disconnect(); await p.receiver.disconnect(); p.senderIdentity.provider.dispose(); p.receiverIdentity.provider.dispose(); }
+  });
+
+  it('rejects a mixed identity profile before sending a handshake', async () => {
+    const signer = await createIdentity(9, 2), old = await createIdentity(10, 1);
+    const transport = new TestTransport(), chat = new ChatService(transport);
+    try {
+      await chat.init(signer);
+      await expect(chat.connect(old.address)).rejects.toThrow('secure_crypto_profile_mismatch');
+      expect(transport.sentMessages).toHaveLength(0);
+    } finally { await chat.disconnect(); signer.provider.dispose(); old.provider.dispose(); }
+  });
 });
