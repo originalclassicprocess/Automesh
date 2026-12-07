@@ -2,7 +2,7 @@ import type { IdentityProvider } from '../identity/identity';
 import { signedNodeRequest, homeNodeUrl } from '../node/client';
 import { verifyCourier } from '../node/courier-crypto';
 import { accountIdFromPublicKey } from '../addressing/account-id.js';
-import { canonicalJson } from '../core/canonical';
+import { canonicalJson as boundedCanonicalJson } from '../core/canonical';
 import type { CoreEnvironment } from '../core/ports';
 import type { SignedObject } from '../core/objects';
 import { verifyMembership, membershipDigest, type DirectoryAuthority, type MembershipAnchor } from './membership';
@@ -41,3 +41,5 @@ export function createDirectoryClient(options: { device: string; identity: Ident
     }, close() { controller.abort(); }
   });
 }
+
+function canonicalJson(value: unknown) { return boundedCanonicalJson(value, 512 * 1024); }

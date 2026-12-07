@@ -1,3 +1,4 @@
+import { PostQuantumIdentity } from '../src/lib/identity/post-quantum';
 import { afterEach, describe, expect, it } from 'vitest';
 import { webcrypto, randomBytes } from 'node:crypto';
 import { Readable } from 'node:stream';
@@ -10,9 +11,9 @@ import { accountIdFromPublicKey } from '../src/lib/addressing/account-id.js';
 const cleanup=[];
 afterEach(async()=>{for(const f of cleanup.splice(0).reverse())await f();});
 const token=()=>randomBytes(32).toString('base64url');
-async function person(){const keys=await webcrypto.subtle.generateKey({name:'ECDSA',namedCurve:'P-256'},true,['sign','verify']);const pub=new Uint8Array(await webcrypto.subtle.exportKey('raw',keys.publicKey));return {keys,pub,account:await accountIdFromPublicKey(pub),device:token()};}
+async function person(){const identity=new PostQuantumIdentity();await identity.create();cleanup.push(()=>identity.dispose());const pub=await identity.getPublicKeyBytes();return {identity,pub,account:await accountIdFromPublicKey(pub),device:token()};}
 function subscription(){return {endpoint:`https://fcm.googleapis.com/fcm/send/${token()}`,keys:{p256dh:Buffer.concat([Buffer.from([4]),randomBytes(64)]).toString('base64url'),auth:randomBytes(16).toString('base64url')}};}
-async function input(p,origin,action,body,at){const m={account:p.account,device:p.device,at,nonce:token(),body,publicKey:Buffer.from(p.pub).toString('base64url'),signature:''};m.signature=Buffer.from(await webcrypto.subtle.sign({name:'ECDSA',hash:'SHA-256'},p.keys.privateKey,notificationProof(origin+'/api/notifications',action,m))).toString('base64url');return m;}
+async function input(p,origin,action,body,at){const m={account:p.account,device:p.device,at,nonce:token(),body,publicKey:Buffer.from(p.pub).toString('base64url'),signature:''};m.signature=Buffer.from(await p.identity.sign(notificationProof(origin+'/api/notifications',action,m))).toString('base64url');return m;}
 async function invoke(service,method,action,body){
   const request=Readable.from(body===undefined?[]:[Buffer.from(JSON.stringify(body))]);request.method=method;request.headers={'content-type':'application/json'};request.socket={remoteAddress:'127.0.0.1'};
   let status,headers,result;const response={headersSent:false,writableEnded:false,writeHead(s,h){status=s;headers=h;this.headersSent=true;},end(v){result=v?JSON.parse(v):null;this.writableEnded=true;},destroy(){}};

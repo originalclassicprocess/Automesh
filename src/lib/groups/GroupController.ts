@@ -21,7 +21,7 @@ import { groupActionToken, groupCanAddress, groupCanEdit, groupRecords, latestGr
   retainGroupActions, type GroupActionRequest } from './actions';
 import { normalizeFileOffer, safeFileName, sameFileOffer, sha256Hex, MAX_FILE_BYTES, type FileOffer } from '$lib/chat/file-transfer';
 import { GROUP_KEY_HISTORY, GROUP_RECEIPT_BATCH, MAX_GROUPS, MAX_GROUP_MEMBERS, groupMembers, groupTitle, isMembershipFrame, parseGroupFrame,
-  GROUP_PREFIX, GROUP_PACKET_BYTES, GROUP_SYNC_PAGE, GROUP_ACTION_PAGE, isGroupFileFrame, validNickname, type GroupFrame, type GroupProfile, type GroupReceipt, type GroupTransport } from './protocol';
+  GROUP_PREFIX, GROUP_CONTROL_BYTES, GROUP_SYNC_PAGE, GROUP_ACTION_PAGE, isGroupFileFrame, validNickname, type GroupFrame, type GroupProfile, type GroupReceipt, type GroupTransport } from './protocol';
 import { epochOf, groupAudience, groupChronology, groupComposerDraft, groupEntryUnread, groupPeers, validPost, type GroupComposerDraft, type GroupEntry, type GroupNodeStatus, type GroupRoom, type GroupRooms } from './storage';
 
 type GroupMessageFrame = Extract<GroupFrame, { type:'message' }>;
@@ -203,7 +203,7 @@ export class GroupController {
       if(value.body.kind==='checkpoint'||!value.body.members.includes(peer)||sent.has(value.signature))continue;
       if(!this.port.active()||!this.port.allowed(peer)||!this.port.transport.ready(peer))return;
       const frame={type:'state-archive' as const,group:room.id,value};
-      if(encoder.encode(GROUP_PREFIX+JSON.stringify(frame)).length>GROUP_PACKET_BYTES)continue;
+      if(encoder.encode(GROUP_PREFIX+JSON.stringify(frame)).length>GROUP_CONTROL_BYTES)continue;
       try{await this.port.transport.send(peer,frame);sent.add(value.signature);}catch{return;}
       if(++count>=16)return;
     }

@@ -1,4 +1,4 @@
-import { canonicalJson } from '../core/canonical';
+import { canonicalJson as boundedCanonicalJson } from '../core/canonical';
 import type { SignedObject } from '../core/objects';
 import type { CoreEnvironment } from '../core/ports';
 import { deviceComparisonCode, deviceRequestDigest, verifyDeviceCertificate } from './enrollment';
@@ -22,3 +22,5 @@ export async function verifyDeviceApproval(value: unknown, request: SignedObject
     await membershipDigest(listed.certificate, environment) !== await membershipDigest(certificate, environment)) throw new Error('device_approval_mismatch');
   return approval;
 }
+
+function canonicalJson(value: unknown) { return boundedCanonicalJson(value, 512 * 1024); }

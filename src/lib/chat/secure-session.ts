@@ -1,3 +1,4 @@
+import { decodeAccountAddress } from '../addressing/bech32m.js';
 // Online-only, authenticated ephemeral ECDH channel. The caller MUST verify the
 // identity signature and Account ID on every frame before passing it here.
 // This is an application protocol prototype, not an audited Signal implementation.
@@ -57,11 +58,20 @@ export class SecureSessions {
     private readonly sendFrame: (peer: string, frame: Uint8Array) => Promise<void>,
     private readonly onReady: (peer: string) => void,
     options: { version?: 1 | 2 } = {},
-  ) { this.agreement = new SessionAgreement(options.version ?? 1); }
+  ) {
+    const ownVersion = decodeAccountAddress(self)?.version;
+    if (ownVersion !== undefined && ownVersion !== (options.version ?? 1)) throw new Error('secure_crypto_profile_mismatch');
+    this.agreement = new SessionAgreement(options.version ?? 1);
+  }
+
+  private requirePeerProfile(peer: string) {
+    if (decodeAccountAddress(this.self) && decodeAccountAddress(peer)?.version !== this.agreement.version) throw new Error('secure_crypto_profile_mismatch');
+  }
 
   private frame(kind: number, ...parts: Uint8Array[]) { return frame(kind, this.agreement.version, ...parts); }
 
   async start(peer: string): Promise<void> {
+    this.requirePeerProfile(peer);
     if (this.closed) throw new Error('secure_sessions_closed');
     if (this.self >= peer || this.sessions.has(peer)) return;
     const existing = this.starts.get(peer);
@@ -104,6 +114,7 @@ export class SecureSessions {
   }
 
   async receive(peer: string, bytes: Uint8Array): Promise<Uint8Array | null> {
+    this.requirePeerProfile(peer);
     // ChatService serializes authenticated frames per peer. Do not concurrently
     // call receive() for the same peer: validation and decryption await WebCrypto.
     if (this.closed) throw new Error('secure_sessions_closed');

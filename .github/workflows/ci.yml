@@ -82,3 +82,20 @@ jobs:
           path: .release/audio-voice-check/*.png
           if-no-files-found: ignore
           retention-days: 7
+
+  post-quantum-browsers:
+    runs-on: macos-15
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: '24'
+          cache: npm
+      - run: npm ci --ignore-scripts
+      - run: npm install --prefix .release/browser-qa --no-save --no-package-lock --ignore-scripts playwright-core@1.62.1
+      - run: node .release/browser-qa/node_modules/playwright-core/cli.js install chromium webkit
+      - name: Hybrid identity, direct session, node HPKE, MLS and radio delegation
+        run: node scripts/test-post-quantum-browser.mjs .release/browser-qa/node_modules

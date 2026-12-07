@@ -87,10 +87,11 @@ export class OfflineController {
     let keys = state.keys.filter(key => key.expiresAt > now);
     const reusable = keys.filter(key => key.peer === peer && key.nodeId === node.nodeId && (key.publishUntil??key.expiresAt) > now + 3600000);
     // Use a uniform expiry for the advertised batch; old batches remain decryptable until their TTL.
-    const batch = reusable.length >= 8 ? reusable.slice(0, 32) : [];
+    const target = this.port.address.length === 64 ? 8 : 16;
+    const batch = reusable.length >= 8 ? reusable.slice(0, target) : [];
     if (!batch.length) {
-      if (keys.length + 16 > 1024) throw new Error('offline_prekey_limit');
-      for (let i = 0; i < 16; i++) { const key = await generatePrekey(peer, node.nodeId, expiresAt,expiresAt+MAX_MAIL_TTL_MS); this.current(); batch.push(key); }
+      if (keys.length + target > 1024) throw new Error('offline_prekey_limit');
+      for (let i = 0; i < target; i++) { const key = await generatePrekey(peer, node.nodeId, expiresAt,expiresAt+MAX_MAIL_TTL_MS); this.current(); batch.push(key); }
       keys = [...keys, ...batch]; this.update({ ...this.port.state(),version:2, keys }); await this.persist();
     }
     const body = { version: 1 as const, from: this.port.address, to: peer, node,

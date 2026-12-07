@@ -22,7 +22,7 @@ describe('radio contact exchange through the ordinary encrypted chat',()=>{
       await expect(verifyChatRadioContact(p.reply.details!.radioContact!.invite,p.a.contact.body.account,network)).rejects.toThrow();
       await expect(verifyChatRadioContact(p.reply.details!.radioContact!.invite,p.b.contact.body.account,'b'.repeat(64))).rejects.toThrow();
       expect(normalizeMessageDetails({radioContact:{invite:'x'}})).toBeNull();
-      expect(normalizeMessageDetails({radioContact:{invite:'mesh-radio-contact1:'+'x'.repeat(2400)}})).toBeNull();
+      expect(normalizeMessageDetails({radioContact:{invite:'mesh-radio-contact1:'+'x'.repeat(20000)}})).toBeNull();
       expect(normalizeMessageDetails({radioContact:{invite:p.reply.details!.radioContact!.invite,replyTo:'bad'}})).toBeNull();
       expect(normalizeMessageDetails({radioContact:{invite:p.reply.details!.radioContact!.invite,privateKey:'secret'}})).toBeNull();
     }finally{p.close();}

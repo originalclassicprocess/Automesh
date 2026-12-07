@@ -47,3 +47,34 @@ export function requireIdentityVersion(value) {
   if (value !== 1 && value !== 2) throw Error('unsupported_identity_version');
   return value;
 }
+
+/** @param {unknown} value */
+export const isIdentityPublicKeyHex = value => typeof value === 'string' && value === value.toLowerCase() && identityPublicKeyFromHex(value) !== null;
+/** @param {unknown} value */
+export function isIdentitySignatureHex(value) {
+  if (typeof value !== 'string' || ![128, PQ_SIGNATURE_BYTES * 2].includes(value.length) || !/^[a-f0-9]+$/.test(value)) return false;
+  return value.length === 128 || value.startsWith('4d41530201');
+}
+/** Cipher keys are versioned separately from account signing keys. @param {unknown} value @returns {1 | 2 | null} */
+export function kemKeyVersion(value) {
+  if (typeof value !== 'string' || !/^[a-f0-9]+$/.test(value)) return null;
+  if (value.length === 130 && value.startsWith('04')) return 1;
+  if (value.length === 2442 && value.startsWith('4d414b0201')) return 2;
+  return null;
+}
+/** @param {unknown} value */
+export const isKemPublicKeyHex = value => kemKeyVersion(value) !== null;
+export const IDENTITY_CONTEXT_V2 = 'Automesh identity v2 P256+MLDSA65';
+
+/** @param {unknown} publicKey @param {unknown} signature @param {boolean} urlSafe */
+export function validIdentityBase64(publicKey, signature, urlSafe = false) {
+  if (typeof publicKey !== 'string' || typeof signature !== 'string' ||
+    ![urlSafe ? 87 : 88, 2696].includes(publicKey.length) || ![urlSafe ? 86 : 88, 4504].includes(signature.length)) return false;
+  try {
+    const decode = (/** @type {string} */ s) => Uint8Array.from(atob(urlSafe ? s.replaceAll('-', '+').replaceAll('_', '/') : s), c => c.charCodeAt(0));
+    const key = decode(publicKey), sig = decode(signature);
+    const encode = (/** @type {Uint8Array} */ b) => { const s = btoa(String.fromCharCode(...b)); return urlSafe ? s.replaceAll('+', '-').replaceAll('/', '_').replace(/=+$/, '') : s; };
+    const version = identityKeyVersion(key);
+    return version !== null && identitySignatureVersion(sig) === version && encode(key) === publicKey && encode(sig) === signature;
+  } catch { return false; }
+}

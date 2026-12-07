@@ -1,3 +1,4 @@
+import { isIdentityPublicKeyHex, isIdentitySignatureHex } from "../identity/profile";
 import type {IdentityProvider} from '$lib/identity/identity';
 import {signCourier,verifyCourier} from '$lib/node/courier-crypto';
 import {base64,unbase64,type Signed} from '$lib/node/offline-crypto';
@@ -34,7 +35,7 @@ export function parseGroupArchive(value:unknown):GroupArchive|undefined {
     !Number.isSafeInteger(b.epoch)||b.epoch<1||!Number.isSafeInteger(b.revision)||b.revision<1||
     !Array.isArray(b.members)||b.members.length<1||b.members.length>10||new Set(b.members).size!==b.members.length||
     !b.members.every(isValidAccountId)||!b.members.includes(b.from)||
-    !/^04[a-f0-9]{128}$/.test(a.publicKey)||!/^([a-f0-9]{128})$/.test(a.signature))return;
+    !isIdentityPublicKeyHex(a.publicKey)||!isIdentitySignatureHex(a.signature))return;
   if(b.kind==='roster'){
     if(b.members.length<2||b.iv!==undefined||b.cipher!==undefined||b.repair!==undefined||b.intent!==undefined)return;
   }else if(b.kind==='repair'){
@@ -44,7 +45,7 @@ export function parseGroupArchive(value:unknown):GroupArchive|undefined {
     const intent=parseGroupFrame(b.intent);if(intent?.type!=='group-leave'||intent.group!==b.group||!b.members.includes(intent.by)||b.epoch!==1||b.iv!==undefined||b.cipher!==undefined)return;
   }else{
     if(b.kind==='checkpoint'&&(b.epoch!==1||b.members.length!==1||!Number.isSafeInteger(b.stateEpoch)||b.stateEpoch!<1)||
-      typeof b.iv!=='string'||!/^[A-Za-z0-9_-]{16}$/.test(b.iv)||typeof b.cipher!=='string'||b.cipher.length<22||b.cipher.length>150000||b.repair!==undefined)return;
+      typeof b.iv!=='string'||!/^[A-Za-z0-9_-]{16}$/.test(b.iv)||typeof b.cipher!=='string'||b.cipher.length<22||b.cipher.length>3*1024*1024||b.repair!==undefined)return;
     try{unbase64(b.iv);unbase64(b.cipher);}catch{return;}
   }
   return structuredClone(a);
@@ -53,7 +54,7 @@ async function transform(input:Uint8Array,compress:boolean){
   const stream=new Blob([input.slice() as BlobPart]).stream().pipeThrough(compress?new CompressionStream('gzip'):new DecompressionStream('gzip'));
   const reader=stream.getReader(),chunks:Uint8Array[]=[];let total=0;
   try{while(true){const next=await reader.read();if(next.done)break;total+=next.value.length;
-    if(total>2*1024*1024){await reader.cancel();throw Error('group_state_too_large');}chunks.push(next.value);}
+    if(total>4*1024*1024){await reader.cancel();throw Error('group_state_too_large');}chunks.push(next.value);}
     const result=new Uint8Array(total);let at=0;for(const chunk of chunks){result.set(chunk,at);at+=chunk.length;}return result;
   }finally{reader.releaseLock();for(const chunk of chunks)chunk.fill(0);}
 }
@@ -61,11 +62,11 @@ const aad=(body:GroupArchive['body'])=>text.encode(JSON.stringify([GROUP_STATE_P
 export async function sealGroupArchive(body:Omit<GroupArchive['body'],'iv'|'cipher'>,value:unknown,key:CryptoKey,identity:IdentityProvider):Promise<GroupArchive>{
   if(body.kind==='repair'||body.kind==='leave'||body.kind==='roster')throw Error('invalid_group_state');
   const json=text.encode(JSON.stringify(value));
-  if(json.length>2*1024*1024){json.fill(0);throw Error('group_state_too_large');}
+  if(json.length>4*1024*1024){json.fill(0);throw Error('group_state_too_large');}
   let packed:Uint8Array;
   try{packed=typeof CompressionStream!=='undefined'?await transform(json,true):json.slice();}finally{json.fill(0);}
   const plain=new Uint8Array(packed.length+1);plain[0]=typeof CompressionStream!=='undefined'?1:0;plain.set(packed,1);packed.fill(0);
-  if(plain.length>110000){plain.fill(0);throw Error('group_state_too_large');}
+  if(plain.length>2*1024*1024){plain.fill(0);throw Error('group_state_too_large');}
   const iv=crypto.getRandomValues(new Uint8Array(12));
   try{
     const cipher=await crypto.subtle.encrypt({name:'AES-GCM',iv,additionalData:aad({...body,iv:'',cipher:''})},key,plain);

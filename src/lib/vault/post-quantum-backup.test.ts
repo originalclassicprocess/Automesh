@@ -15,7 +15,7 @@ describe('explicit PQ account recovery', () => {
       const id = await accountIdFromPublicKey((await signer.fromSeed(derived)).publicKey);
       const backup = await createEncryptedBackup(seed, 'strong-test-password', id, 'PQ test');
       expect(JSON.parse(backup).version).toBe(3);
-      await expect(openEncryptedBackup(backup, 'strong-test-password')).rejects.toThrow('backup_identity_update_required');
+      await expect(openEncryptedBackup(backup, 'strong-test-password', '', { allowPostQuantum: false })).rejects.toThrow('backup_identity_update_required');
       const opened = await openEncryptedBackup(backup, 'strong-test-password', id, { allowPostQuantum: true });
       restored = opened.seed;
       expect(opened.identityVersion).toBe(2); expect(opened.accountId).toBe(id); expect(opened.seed).toEqual(seed);

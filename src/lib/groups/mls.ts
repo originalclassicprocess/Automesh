@@ -1,3 +1,6 @@
+import { decodeAccountAddress } from '../addressing/bech32m.js';
+import { validIdentityBase64 } from '../identity/profile';
+import { verifyIdentitySignature } from '../identity/signatures';
 import {mlsExporter} from 'ts-mls/keySchedule.js';
 import { p256 } from '@noble/curves/nist.js';
 import {
@@ -92,11 +95,10 @@ const receiptProof = (room: string, receipt: {hash:string;by:string;state:string
 
 async function verify(peer: string, publicKey: unknown, signature: unknown, data: Uint8Array) {
   try {
-    if (!encodedMls(publicKey, 88) || !encodedMls(signature, 88)) return false;
-    const keyBytes = bytes(publicKey), sig = bytes(signature);
-    if (sig.length !== 64 || await accountIdFromPublicKey(keyBytes) !== peer) return false;
-    const key = await crypto.subtle.importKey('raw', keyBytes, { name:'ECDSA', namedCurve:'P-256' }, false, ['verify']);
-    return await crypto.subtle.verify({ name:'ECDSA', hash:'SHA-256' }, key, sig, data as Uint8Array<ArrayBuffer>);
+    if (!validIdentityBase64(publicKey, signature)) return false;
+    const keyBytes = bytes(publicKey as string), sig = bytes(signature as string);
+    if (await accountIdFromPublicKey(keyBytes) !== peer) return false;
+    return await verifyIdentitySignature(keyBytes, data, sig);
   } catch { return false; }
 }
 
@@ -207,6 +209,7 @@ function loadState(room: GroupRoom): ClientState {
 }
 
 export async function createGroupKey(room: GroupRoom, peer: string, identity: IdentityProvider): Promise<GroupKeyDraft> {
+  if (decodeAccountAddress(room.owner)?.version === 2) return (await import('./mls-v2')).createGroupKeyV2(room, peer, identity);
   const cs = await cryptoSuite();
   const signing = await cs.signature.keygen();
   const publicKey = bytesToBase64(await identity.getPublicKeyBytes());
@@ -228,11 +231,13 @@ function privateKeys(draft: GroupKeyDraft): PrivateKeyPackage {
 }
 
 export async function validateJoinKey(room: GroupRoom, peer: string, packet: string): Promise<boolean> {
+  if (decodeAccountAddress(room.owner)?.version === 2) return (await import('./mls-v2')).validateJoinKeyV2(room, peer, packet);
   const key = readPackage(packet), { credential, signaturePublicKey } = key.leafNode;
   return credentialProof(credential).peer === peer && config(room).authService.validateCredential(credential, signaturePublicKey);
 }
 
 export async function establishGroup(room: GroupRoom, identity: IdentityProvider) {
+  if (decodeAccountAddress(room.owner)?.version === 2) return (await import('./mls-v2')).establishGroupV2(room, identity);
   const cs = await cryptoSuite(), draft = await createGroupKey(room, room.owner, identity);
   const group = await createGroup(text.encode(room.id), readPackage(draft.packet), privateKeys(draft), [], cs, config(room));
   const additions: Proposal[] = room.members.filter(peer => peer !== room.owner).map(peer =>
@@ -248,6 +253,7 @@ export async function establishGroup(room: GroupRoom, identity: IdentityProvider
 }
 
 export async function acceptGroupWelcome(room: GroupRoom, packet: string): Promise<string> {
+  if (decodeAccountAddress(room.owner)?.version === 2) return (await import('./mls-v2')).acceptGroupWelcomeV2(room, packet);
   const message = readPacket(packet);
   if (message.wireformat !== 'mls_welcome' || !room.draft) throw new Error('group_invalid_welcome');
   const configForRoom = config(room);
@@ -267,6 +273,7 @@ function leafIndex(state: ClientState, peer: string): number {
 }
 
 export async function createGroupChange(room: GroupRoom, plan: GroupPlan) {
+  if (decodeAccountAddress(room.owner)?.version === 2) return (await import('./mls-v2')).createGroupChangeV2(room, plan);
   const allowed = [...new Set([...room.members, ...plan.members])];
   const state = { ...loadState(room), clientConfig:config({ ...room, members:allowed }) };
   const cipherSuite = await cryptoSuite();
@@ -287,6 +294,7 @@ export async function createGroupChange(room: GroupRoom, plan: GroupPlan) {
 }
 
 export async function applyGroupChange(room: GroupRoom, plan: GroupPlan, commit: GroupCommit): Promise<string | undefined> {
+  if (decodeAccountAddress(room.owner)?.version === 2) return (await import('./mls-v2')).applyGroupChangeV2(room, plan, commit);
   const state = loadState(room);
   const decoded = readPacket(commit.packet);
   if (decoded.wireformat !== 'mls_public_message') throw new Error('group_invalid_commit');
@@ -321,6 +329,7 @@ export async function groupPacketHash(packet: string): Promise<string> {
 const packRequestProof = (group:string, epoch:number, post:GroupPost) => encode(['Automesh group pack request v1',group,epoch,post.id,post.from,post.packRequest]);
 
 export async function encryptGroupPost(room: GroupRoom, post: GroupPost, identity: IdentityProvider, profile?: GroupProfile) {
+  if (decodeAccountAddress(room.owner)?.version === 2) return (await import('./mls-v2')).encryptGroupPostV2(room, post, identity, profile);
   const key = bytesToBase64(await identity.getPublicKeyBytes());
   // The original author proof keeps messages readable on older clients.
   const signature = bytesToBase64(await identity.sign(postProof(room.id, post)));
@@ -342,6 +351,7 @@ export async function encryptGroupPost(room: GroupRoom, post: GroupPost, identit
 }
 
 export async function decryptGroupPost(room: GroupRoom, packet: string, hash: string): Promise<{ mls: string; entry: GroupEntry; profile?: GroupProfile }> {
+  if (decodeAccountAddress(room.owner)?.version === 2) return (await import('./mls-v2')).decryptGroupPostV2(room, packet, hash);
   const message = readPacket(packet);
   if (message.wireformat !== 'mls_private_message' || message.privateMessage.contentType !== 'application' ||
     decoder.decode(message.privateMessage.groupId) !== room.id || message.privateMessage.epoch > BigInt(epochOf(room)))
@@ -428,6 +438,7 @@ export function verifyGroupNotification(frame:Extract<import('./protocol').Group
 // A domain-separated MLS exporter key is shared only by this epoch's members.
 // Exporting this key does not advance application-message ratchets.
 export async function groupRecoveryKey(room:GroupRoom):Promise<CryptoKey>{
+  if (decodeAccountAddress(room.owner)?.version === 2) return (await import('./mls-v2')).groupRecoveryKeyV2(room);
   const state=loadState(room);roster(room,state);
   const secret=await mlsExporter(state.keySchedule.exporterSecret,'Automesh group recovery v1',
     text.encode(JSON.stringify([room.id,epochOf(room),room.members])),32,await cryptoSuite());
@@ -436,6 +447,7 @@ export async function groupRecoveryKey(room:GroupRoom):Promise<CryptoKey>{
 }
 
 export async function groupContextFingerprint(room:GroupRoom):Promise<string>{
+  if (decodeAccountAddress(room.owner)?.version === 2) return (await import('./mls-v2')).groupContextFingerprintV2(room);
   const state=loadState(room);roster(room,state);
   return bytesToHex(new Uint8Array(await crypto.subtle.digest('SHA-256',text.encode(JSON.stringify([
     room.id,epochOf(room),bytesToBase64(state.groupContext.treeHash),bytesToBase64(state.groupContext.confirmedTranscriptHash)])))));

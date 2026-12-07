@@ -20,12 +20,12 @@ export function normalizeRadioState(value: unknown): RadioAccountState {
   if (Array.isArray(raw.preferredPeers)) result.preferredPeers = [...new Set(raw.preferredPeers.filter(isValidAccountId))].slice(0,16);
   const c = raw.connection;
   if (c && Number.isInteger(c.node) && c.node > 0 && c.node < 0xffffffff && /^[a-f0-9]{64}$/.test(c.network) && Number.isInteger(c.channel) && c.channel >= 0 && c.channel <= 7) result.connection = {node:c.node,network:c.network,channel:c.channel,...connectionTransport(c)};
-  if (raw.own?.contact?.body && typeof raw.own.privateKey === 'string' && /^[a-f0-9]{64}$/.test(raw.own.privateKey) && JSON.stringify(raw.own).length <= 3000) result.own = JSON.parse(JSON.stringify(raw.own));
-  if(Array.isArray(raw.keys))result.keys=raw.keys.slice(0,32).filter(k=>k?.contact?.body&&typeof k.privateKey==='string'&&/^[a-f0-9]{64}$/.test(k.privateKey)&&JSON.stringify(k).length<=3000).map(k=>JSON.parse(JSON.stringify(k)));
+  if (raw.own?.contact?.body && typeof raw.own.privateKey === 'string' && /^[a-f0-9]{64}$/.test(raw.own.privateKey) && JSON.stringify(raw.own).length <= 16384) result.own = JSON.parse(JSON.stringify(raw.own));
+  if(Array.isArray(raw.keys))result.keys=raw.keys.slice(0,32).filter(k=>k?.contact?.body&&typeof k.privateKey==='string'&&/^[a-f0-9]{64}$/.test(k.privateKey)&&JSON.stringify(k).length<=16384).map(k=>JSON.parse(JSON.stringify(k)));
   if(Array.isArray(raw.boards))result.boards=raw.boards.slice(0,16).filter((b,i,a)=>b&&Number.isInteger(b.node)&&b.node>0&&b.node<0xffffffff&&a.findIndex(v=>v?.node===b.node)===i&&/^[a-f0-9]{64}$/.test(b.network)&&Number.isInteger(b.channel)&&b.channel>=0&&b.channel<=7&&typeof b.name==='string'&&b.name.length<=32&&!/[\u0000-\u001f\u007f]/.test(b.name)&&typeof b.firmware==='string'&&b.firmware.length<=64&&Number.isSafeInteger(b.lastSeen)&&b.lastSeen>=0).map(b=>({node:b.node,network:b.network,channel:b.channel,name:b.name,firmware:b.firmware,lastSeen:b.lastSeen,...(typeof b.customName==='boolean'?{customName:b.customName}:{}),...connectionTransport(b)}));
   if(result.boards?.length)result.defaultNode=result.boards.some(b=>b.node===raw.defaultNode)?raw.defaultNode:result.boards[0].node;
   if (raw.routes && typeof raw.routes === 'object') for (const [peer, text] of Object.entries(raw.routes).slice(0, 16)) {
-    if (isValidAccountId(peer) && typeof text === 'string' && text.startsWith('mesh-radio-contact1:') && text.length <= 2400) result.routes[peer] = text;
+    if (isValidAccountId(peer) && typeof text === 'string' && text.startsWith('mesh-radio-contact1:') && text.length <= 20000) result.routes[peer] = text;
   }
   const ids = new Set<string>();
   if (Array.isArray(raw.pending)) for (const entry of raw.pending.slice(0, RADIO_PENDING_LIMIT)) {

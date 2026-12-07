@@ -1,10 +1,11 @@
 // Independent local DEVICE key and owner-signed binding, never an account
 // mnemonic/root. Used by the separate linked-device login/workspace.
-import { WebCryptoIdentity } from '../identity/webcrypto';
+import { createVersionedIdentity, type ManagedIdentity } from '../identity/versioned';
+import { decodeAccountAddress } from '../addressing/bech32m.js';
 import type { IdentityProvider } from '../identity/identity';
 import { accountIdFromPublicKey } from '../addressing/account-id.js';
 import { isValidAccountId } from '../addressing/bech32m.js';
-import { canonicalJson } from '../core/canonical';
+import { canonicalJson as boundedCanonicalJson } from '../core/canonical';
 import type { SignedObject } from '../core/objects';
 import { checkedTime, type CoreEnvironment } from '../core/ports';
 import { validateSealedCoreRecord, type CoreRecordStore, type SealedCoreRecord } from '../core/durable-state';
@@ -16,7 +17,7 @@ import { verifyDeviceInvitation } from './links';
 import { requireDeviceAuthority } from './startup';
 
 const encoder = new TextEncoder(), decoder = new TextDecoder('utf-8', { fatal: true });
-const MAX_BYTES = 64 * 1024, ITERATIONS = 600000;
+const MAX_BYTES = 512 * 1024, ITERATIONS = 600000;
 const buffer = (value: Uint8Array) => new Uint8Array(value).buffer as ArrayBuffer;
 const hex = (value: Uint8Array) => [...value].map(b => b.toString(16).padStart(2, '0')).join('');
 const unhex = (value: string) => Uint8Array.from(value.match(/../g)!, pair => parseInt(pair, 16));
@@ -25,7 +26,7 @@ const exact = (value: object, keys: string[]) => Object.keys(value).length === k
 type DeviceState = { schema: 1; status: 'pending' | 'linked'; deviceKey: string; request: SignedObject; approval?: DeviceApproval; invitation?: SignedObject };
 type State = DeviceState |
   { schema: 1; status: 'cancelled' };
-type Options = { records: CoreRecordStore; environment: CoreEnvironment; guard(): void };
+type Options = { records: CoreRecordStore; environment: CoreEnvironment; guard(): void; identityVersion?: 1 | 2 };
 export type PendingDeviceVault = {
   readonly storageKey: CryptoKey;
   readonly deviceId: string;
@@ -103,7 +104,7 @@ async function validateState(value: unknown, deviceId: string, options: Options)
   }
   return { ...state, request };
 }
-async function session(deviceId: string, state: DeviceState, signer: WebCryptoIdentity,
+async function session(deviceId: string, state: DeviceState, signer: ManagedIdentity,
   revision: number, salt: Uint8Array, initialKey: CryptoKey, options: Options): Promise<PendingDeviceVault> {
   const secret = unhex(state.deviceKey);
   let storageKey: CryptoKey;
@@ -205,7 +206,7 @@ async function session(deviceId: string, state: DeviceState, signer: WebCryptoId
 export async function createPendingDeviceVault(label: string, password: string, options: Options): Promise<PendingDeviceVault> {
   options = { ...options, environment: { ...options.environment } };
   passwordInput(password); options.guard();
-  const signer = new WebCryptoIdentity(), scalar = crypto.getRandomValues(new Uint8Array(32));
+  const signer = await createVersionedIdentity(options.identityVersion ?? 1), scalar = crypto.getRandomValues(new Uint8Array(32));
   try {
     await signer.fromSeed(scalar); options.guard();
     const request = await createDeviceRequestForSigner(label, signer, options.environment); options.guard();
@@ -236,7 +237,7 @@ export async function openPendingDeviceVault(deviceId: string, password: string,
   try { options.guard(); state = await validateState(JSON.parse(decoder.decode(plain)), deviceId, options); options.guard(); }
   finally { plain.fill(0); }
   if (state.status === 'cancelled') throw new Error('device_vault_cancelled');
-  const scalar = unhex(state.deviceKey), signer = new WebCryptoIdentity();
+  const scalar = unhex(state.deviceKey), signer = await createVersionedIdentity(decodeAccountAddress(deviceId)!.version);
   try {
     await signer.fromSeed(scalar); options.guard();
     if (await accountIdFromPublicKey(await signer.getPublicKeyBytes(), options.environment.subtle) !== deviceId) deny();
@@ -251,3 +252,5 @@ export async function openPendingDeviceVault(deviceId: string, password: string,
 function canonicalRecord(record: SealedCoreRecord) {
   return `${record.revision}:${hex(record.iv)}:${hex(new Uint8Array(record.cipher))}`;
 }
+
+function canonicalJson(value: unknown) { return boundedCanonicalJson(value, 512 * 1024); }

@@ -1,12 +1,13 @@
+import { isIdentityPublicKeyHex } from "../identity/profile";
 // Independent-device preview; ordinary v1 identity validators stay unchanged.
 // Device keys are random and independent; no mnemonic/root secret is exported.
-import { WebCryptoIdentity } from '$lib/identity/webcrypto';
+import { createVersionedIdentity } from '../identity/versioned';
 import type { IdentityProvider } from '$lib/identity/identity';
-import { canonicalJson, type JsonValue } from '$lib/core/canonical';
+import { canonicalJson as boundedCanonicalJson, type JsonValue } from '$lib/core/canonical';
 import { signObject, verifyObject, UUID_PATTERN, type SignedObject } from '$lib/core/objects';
 import { checkedTime, type CoreEnvironment, type ReplayStore } from '$lib/core/ports';
 import { accountIdFromPublicKey } from '$lib/addressing/account-id.js';
-import { isValidAccountId } from '$lib/addressing/bech32m.js';
+import { decodeAccountAddress, isValidAccountId } from '$lib/addressing/bech32m.js';
 
 const REQUEST_TYPE = 'automesh-device-request-prototype-v1';
 const CERTIFICATE_TYPE = 'automesh-device-certificate-prototype-v1';
@@ -41,8 +42,8 @@ function bounded(record: SignedObject['record'], maximum: number, environment: C
     record.expiresAt - record.createdAt > maximum) fail();
 }
 
-export async function createDeviceRequest(label: string, environment: CoreEnvironment) {
-  const signer = new WebCryptoIdentity();
+export async function createDeviceRequest(label: string, environment: CoreEnvironment, version: 1 | 2 = 1) {
+  const signer = await createVersionedIdentity(version);
   try {
     await signer.create();
     const request = await createDeviceRequestForSigner(label, signer, environment);
@@ -77,6 +78,7 @@ export async function approveDeviceRequest(value: unknown, ownerSigner: Identity
     !Number.isSafeInteger(expiresAt) || expiresAt<=now || expiresAt>now+MAX_LIFETIME) fail();
   if (await accountIdFromPublicKey(await ownerSigner.getPublicKeyBytes(),environment.subtle)!==owner) fail();
   const request = await verifyDeviceRequest(value,environment), requestHash = await digest(request,environment);
+  if (decodeAccountAddress(request.record.author)?.version !== decodeAccountAddress(owner)?.version) fail();
   const certificate = await signObject({kind:'document',audience:[request.record.author],expiresAt,
     body:json({type:CERTIFICATE_TYPE,device:request.record.author,devicePublicKey:request.publicKey,
       requestId:request.record.id,requestHash,label:(request.record.body as Record<string,unknown>).label,
@@ -93,13 +95,13 @@ export type DevicePermissionContext = { owner: string; device: string; epoch: nu
 export async function verifyDeviceCertificate(value: unknown, context: DevicePermissionContext,
   environment: CoreEnvironment): Promise<SignedObject> {
   const {owner,device,epoch,isRevoked} = context;
-  if (!isValidAccountId(owner) || !isValidAccountId(device) || !Number.isSafeInteger(epoch) || epoch<0 || typeof isRevoked!=='function') fail();
+  if (!isValidAccountId(owner) || !isValidAccountId(device) || decodeAccountAddress(owner)?.version !== decodeAccountAddress(device)?.version || !Number.isSafeInteger(epoch) || epoch<0 || typeof isRevoked!=='function') fail();
   const certificate = await verifyObject(value,environment), body = certificate.record.body as Record<string,unknown>;
   bounded(certificate.record,MAX_LIFETIME,environment);
   if (certificate.record.kind!=='document' || certificate.record.author!==owner || certificate.record.audience.length!==1 ||
     certificate.record.audience[0]!==device || !body || !exact(body,['type','device','devicePublicKey','requestId','requestHash','label','epoch','permission','canDelegate']) ||
     body.type!==CERTIFICATE_TYPE || body.device!==device || body.epoch!==epoch || body.permission!=='messages' || body.canDelegate!==false ||
-    typeof body.devicePublicKey!=='string' || !/^04[a-f0-9]{128}$/.test(body.devicePublicKey) ||
+    typeof body.devicePublicKey!=='string' || !isIdentityPublicKeyHex(body.devicePublicKey) ||
     typeof body.requestId!=='string' || !UUID_PATTERN.test(body.requestId) || !nonce(body.requestHash) ||
     typeof body.label!=='string' || body.label.length<1 || body.label.length>64 || /[\u0000-\u001f\u007f]/.test(body.label) ||
     await accountIdFromPublicKey(bytes(body.devicePublicKey),environment.subtle)!==device) fail();
@@ -129,3 +131,5 @@ export async function verifyDeviceProof(value: unknown, certificate: unknown, co
   await verifyDeviceCertificate(grant,snapshot,environment); bounded(proof.record,60000,environment);
   if (!await replay.claim(`device-proof:${snapshot.recipient}:${snapshot.device}:${snapshot.challenge}`,proof.record.expiresAt!,checkedTime(environment.now))) fail();
 }
+
+function canonicalJson(value: unknown) { return boundedCanonicalJson(value, 512 * 1024); }

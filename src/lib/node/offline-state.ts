@@ -1,3 +1,4 @@
+import { isKemPublicKeyHex } from "../identity/profile";
 import type { Bundle, NodeAddress, PrivatePrekey } from './offline-crypto';
 import {validateKeyLifetime} from './courier-prekeys.js';
 import { homeNodeUrl } from './client';
@@ -19,14 +20,14 @@ export function restoreOfflineState(value: unknown): OfflineState {
       !Array.isArray(state.keys) || state.keys.length > 1024 || !Array.isArray(state.pending) || state.pending.length > MAX_OFFLINE_PENDING ||
       !Array.isArray(state.acks) || state.acks.length > 2000 || !state.bundles || !state.used ||
       Object.keys(state.bundles).length > 50 || Object.keys(state.bundles).some(id => !isValidAccountId(id)) || Object.keys(state.used).length > 4096 ||
-      state.keys.some(key => !/^[a-f0-9]{32}$/.test(key.id) || !/^04[a-f0-9]{128}$/.test(key.publicKey) ||
+      state.keys.some(key => !/^[a-f0-9]{32}$/.test(key.id) || !isKemPublicKeyHex(key.publicKey) ||
         typeof key.privateKey !== 'string' || !/^[A-Za-z0-9_-]{43}$/.test(key.privateKey) || !Number.isSafeInteger(key.expiresAt) ||
         !isValidAccountId(key.peer) || !/^[a-f0-9]{32}$/.test(key.nodeId)) ||
       state.pending.some(item => typeof item.ciphertext !== 'string' || item.ciphertext.length > 175000 || !/^[A-Za-z0-9_-]+$/.test(item.ciphertext) ||
         !/^[a-f0-9]{32}$/.test(item.id) || !isValidAccountId(item.peer) || !MESSAGE_ID.test(item.messageId) ||
         item.messageId.replaceAll('-', '').toLowerCase() !== item.id || !Number.isSafeInteger(item.expiresAt)) ||
       state.pending.reduce((sum, item) => sum + item.ciphertext.length, 0) > MAX_PENDING_CHARS ||
-      state.acks.some(item => typeof item.receipt !== 'string' || item.receipt.length > 2048 || !/^[a-f0-9]{32}$/.test(item.id) ||
+      state.acks.some(item => typeof item.receipt !== 'string' || item.receipt.length > 16384 || !/^[a-f0-9]{32}$/.test(item.id) ||
         !isValidAccountId(item.sender) || !/^[a-f0-9]{64}$/.test(item.digest) || !Number.isSafeInteger(item.expiresAt)) ||
       Object.entries(state.used).some(([id, expiry]) => !/^[a-f0-9]{32}$/.test(id) || !Number.isSafeInteger(expiry))) throw new Error('invalid_offline_state');
   if (state.node && (homeNodeUrl(state.node.url) !== state.node.url || !/^[a-f0-9]{32}$/.test(state.node.nodeId))) throw new Error('invalid_offline_state');

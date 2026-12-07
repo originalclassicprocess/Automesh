@@ -11,7 +11,7 @@ describe('two-sided public device links', () => {
       const env = webCryptoEnvironment(), invitation = await createDeviceInvitation(authority, 'Personal', signer, env);
       const url = deviceLink({ kind: 'invite', value: invitation }, 'https://app.example.test');
       expect(new URL(url).search).toBe('');
-      const parsed = readDeviceLink(url); expect(parsed.kind).toBe('invite');
+      const parsed = readDeviceLink(url); expect(parsed.kind).toBe('invite'); if (parsed.kind !== 'invite') throw Error('wrong link');
       expect(await verifyDeviceInvitation(parsed.value, env)).toMatchObject({ authority, nickname: 'Personal', owner: invitation.record.author });
       await expect(verifyDeviceInvitation(invitation, { ...env, now: () => env.now() + 11 * 60000 })).rejects.toThrow();
       const changed = structuredClone(invitation); (changed.record.body as Record<string, unknown>).nickname = 'Attacker';

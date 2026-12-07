@@ -1,12 +1,14 @@
+import { isIdentityPublicKeyHex, isIdentitySignatureHex } from "../identity/profile";
 import { isValidAccountId } from '$lib/addressing/bech32m.js';
 import { getAccountId } from '$lib/addressing/address';
 import { bytesToHex, hexToBytes } from '$lib/message/encoding';
-import { WebCryptoIdentity } from '$lib/identity/webcrypto';
+import { verifyIdentitySignature } from '../identity/signatures';
 import type { TransportRegistrationIdentity } from './transport';
 
 export const DIRECT_LIFETIME_MS = 5 * 60_000;
-const MAX_PACKET_BYTES = 32_768;
-const MAX_ENCODED = 16_000;
+const MAX_PACKET_BYTES = 48_000;
+// At most 98 animated QR frames, including a full composite signature and host SDP.
+const MAX_ENCODED = 34_000;
 const PREFIX = 'mesh-direct1:';
 const QR_PART_LENGTH = 350;
 export type DirectInvite = {
@@ -51,11 +53,10 @@ export async function verifyDirectInvite(value: unknown, now = Date.now()): Prom
         !isValidAccountId(p.to) || !/^[0-9a-f]{64}$/.test(p.replyTo)) ||
       !Number.isSafeInteger(p.created) || !Number.isSafeInteger(p.expires) ||
       p.created > now + 30_000 || p.expires <= now || p.expires - p.created > DIRECT_LIFETIME_MS ||
-      p.expires <= p.created || !/^04[0-9a-f]{128}$/.test(p.publicKey) ||
-      !/^[0-9a-f]{128}$/.test(p.signature)) throw new Error('direct_invite_invalid_or_expired');
+      p.expires <= p.created || !isIdentityPublicKeyHex(p.publicKey) ||
+      !isIdentitySignatureHex(p.signature)) throw new Error('direct_invite_invalid_or_expired');
   validateDirectSdp(p.sdp);
-  if (await getAccountId(p.publicKey) !== p.from || !await new WebCryptoIdentity().verifyWithPublicKey(
-      hexToBytes(p.publicKey), signBytes(p), hexToBytes(p.signature))) throw new Error('direct_signature_invalid');
+  if (await getAccountId(p.publicKey) !== p.from || !await verifyIdentitySignature(hexToBytes(p.publicKey), signBytes(p), hexToBytes(p.signature))) throw new Error('direct_signature_invalid');
   return p;
 }
 

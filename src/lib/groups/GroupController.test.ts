@@ -5,7 +5,7 @@ import { WebCryptoIdentity } from '$lib/identity/webcrypto';
 import { GroupController } from './GroupController';
 import { groupPins } from './actions';
 import { decryptGroupPost, groupPacketHash } from './mls';
-import { type GroupFrame, groupMembers, parseGroupFrame } from './protocol';
+import { type GroupFrame, groupMembers, parseGroupFrame, validGroupProof } from './protocol';
 import { epochOf, groupChronology, groupEntryUnread, groupPostMentions, groupVisible, restoreGroups, type GroupRoom, type GroupRooms } from './storage';
 import { FILE_CHUNK_BYTES, sha256Hex } from '$lib/chat/file-transfer';
 import { GroupAttachments, groupFileStorageId } from './attachments';
@@ -15,10 +15,23 @@ describe('experimental closed MLS groups', () => {
     const members = Array.from({ length:11 }, (_, i) => encodeAccountId(new Uint8Array(20).fill(i)));
     const group = crypto.randomUUID();
     expect(groupMembers(members.slice(0, 10))).toBe(true);
+    const pq = encodeAccountId(new Uint8Array(32).fill(1),2);
+    expect(groupMembers([pq])).toBe(true);
+    expect(groupMembers([members[0],pq])).toBe(false);
+    expect(groupMembers([pq+'x'])).toBe(false);
     expect(parseGroupFrame({ type:'invite', group, title:'Test', members })).toBeNull();
     expect(parseGroupFrame({ type:'invite', group, title:'Test', members:[members[0], members[0]] })).toBeNull();
   });
 
+  it('rechecks altered public proof strings after a cached shape check', () => {
+    const proof={publicKey:btoa(String.fromCharCode(4,...new Uint8Array(64))),signature:btoa(String.fromCharCode(...new Uint8Array(64)))};
+    expect(validGroupProof(proof)).toBe(true); expect(validGroupProof(proof)).toBe(true);
+    proof.publicKey=btoa(String.fromCharCode(...new Uint8Array(65)));
+    expect(validGroupProof(proof)).toBe(false);
+    proof.publicKey=btoa(String.fromCharCode(4,...new Uint8Array(64)));
+    proof.signature=proof.signature.slice(0,-3)+'B==';
+    expect(validGroupProof(proof)).toBe(false);
+  });
   it('serves a retained attachment to its current eligible audience after an epoch change', async () => {
     const [self, eligible, removed, newcomer] = [1, 2, 3, 4].map(i => encodeAccountId(new Uint8Array(20).fill(i)));
     const id = crypto.randomUUID();

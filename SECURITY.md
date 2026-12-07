@@ -20,3 +20,13 @@ Same-user shared hosting is not isolation from compromised neighbor processes.
 
 No bug bounty, response-time guarantee or formal support lifetime is offered.
 Never disable TLS/SSH host checks or operating-system protection.
+
+## Messaging crypto profiles
+
+Identity v2 requires P-256 and ML-DSA-65 signatures, X-Wing for direct/offline
+key agreement, and AES-256-GCM. New groups use the library-private MLS suite
+61463; Automesh composite signatures and credential bindings need independent
+review. Legacy accounts are explicit; a failed v2 session never falls back to
+v1. LoRa, TLS, native WebRTC call media and Web Push retain their respective
+classical/platform protection. See docs/POST_QUANTUM_IMPLEMENTATION.md for the
+exact scope and evidence. This preview is not an audited security product.

@@ -5,14 +5,18 @@ import { once } from 'node:events';
 import { readFileSync, readdirSync } from 'node:fs';
 import { webcrypto } from 'node:crypto';
 import WebSocket from 'ws';
-import { createApplicationServer } from '../server/application.js';
+import { pathToFileURL } from 'node:url';
+import { resolve, sep } from 'node:path';
 import { accountIdFromPublicKey } from '../src/lib/addressing/account-id.js';
 import { registrationProofBytes } from '../src/lib/transport/registration-proof.js';
+import { createPqNodeIdentity } from '../nodes/packages/runtime/src/pq-identity.js';
 import { deploymentDefaults } from '../nodes/packages/deployment/src/defaults.js';
 
 process.env.ORIGIN = process.env.TEST_APP_ORIGIN || deploymentDefaults.appOrigin;
 for (const name of Object.keys(process.env)) if (name.startsWith('MESH_RUNTIME_')) delete process.env[name];
-const { handler } = await import('../build/handler.js');
+const appRoot = process.env.TEST_APP_DIRECTORY ? pathToFileURL(resolve(process.env.TEST_APP_DIRECTORY) + sep) : new URL('../', import.meta.url);
+const { createApplicationServer } = await import(new URL('server/application.js', appRoot));
+const { handler } = await import(new URL('build/handler.js', appRoot));
 // These are build-time browser tools, not packages installed on the host.
 // A dev machine's node_modules must not mask an unbundled SSR import.
 function checkBundledPasswordTools(directory) {
@@ -25,13 +29,13 @@ function checkBundledPasswordTools(directory) {
     }
   }
 }
-checkBundledPasswordTools(new URL('../build/server/', import.meta.url));
+checkBundledPasswordTools(new URL('build/server/', appRoot));
 const runtime = createApplicationServer(handler, { origin: process.env.ORIGIN });
 const sockets = [];
 try {
   runtime.app.listen(0, '127.0.0.1'); await once(runtime.app, 'listening');
   const url = `http://127.0.0.1:${runtime.app.address().port}`;
-  const version = JSON.parse(readFileSync(new URL('../build/client/_app/version.json', import.meta.url), 'utf8')).version;
+  const version = JSON.parse(readFileSync(new URL('build/client/_app/version.json', appRoot), 'utf8')).version;
   // The generated app and its actual production wrapper must serve the new
   // same-origin rendezvous, not only Vite's test middleware.
   const pair = (action, body, token, origin = process.env.ORIGIN) => fetch(url + '/api/device-pair/' + action, {
@@ -109,24 +113,28 @@ try {
   assert.ok(coreCheckMetadata);
   assert.deepEqual(JSON.parse(coreCheckMetadata[1]), {}, 'fixture shell must not contain developer endpoints');
   const health = await (await fetch(url + '/healthz')).json(); assert.deepEqual(Object.keys(health).sort(), ['protocol', 'status']);
-  async function client() {
+  async function client(pq = false) {
     const keys = await webcrypto.subtle.generateKey({ name: 'ECDSA', namedCurve: 'P-256' }, true, ['sign', 'verify']);
-    const publicKey = new Uint8Array(await webcrypto.subtle.exportKey('raw', keys.publicKey));
+    const identity = pq ? await createPqNodeIdentity(webcrypto.getRandomValues(new Uint8Array(32))) : undefined;
+    const publicKey = identity?.publicKey ?? new Uint8Array(await webcrypto.subtle.exportKey('raw', keys.publicKey));
     const address = await accountIdFromPublicKey(publicKey, webcrypto.subtle);
     const socket = new WebSocket(url.replace('http:', 'ws:') + '/signal', { origin: process.env.ORIGIN }); sockets.push(socket);
     await once(socket, 'open');
     let message = once(socket, 'message'); socket.send(JSON.stringify({ type: 'register', address }));
     const challenge = JSON.parse((await message)[0].toString()); assert.equal(challenge.type, 'register_challenge');
-    const signature = await webcrypto.subtle.sign({ name: 'ECDSA', hash: 'SHA-256' }, keys.privateKey, registrationProofBytes(address, challenge.challenge));
+    const proof = registrationProofBytes(address, challenge.challenge);
+    const signature = identity ? await identity.sign(proof) : await webcrypto.subtle.sign({ name: 'ECDSA', hash: 'SHA-256' }, keys.privateKey, proof);
+    identity?.close();
     message = once(socket, 'message'); socket.send(JSON.stringify({ type: 'register_proof', address,
       publicKey: Buffer.from(publicKey).toString('hex'), signature: Buffer.from(signature).toString('hex') }));
     assert.equal(JSON.parse((await message)[0].toString()).type, 'registered');
     return { socket, address };
   }
-  const alice = await client(); const bob = await client(); const routed = once(bob.socket, 'message');
+  const alice = await client(true); const bob = await client(true);
+  const legacy = await client(); assert.notEqual(legacy.address, alice.address); const routed = once(bob.socket, 'message');
   alice.socket.send(JSON.stringify({ type: 'offer', to: bob.address, from: 'forged', attemptId: 'production-smoke',
     sdp: { type: 'offer', sdp: 'test-sdp', untrustedExtra: 'remove me' }, secretExtra: 'remove me' }));
   assert.deepEqual(JSON.parse((await routed)[0].toString()), { type: 'offer', to: bob.address,
     from: alice.address, attemptId: 'production-smoke', sdp: { type: 'offer', sdp: 'test-sdp' } });
-  console.log('Production checks passed: matching shell/version, CSP, cache headers, closed fixtures, same-port signed signaling');
+  console.log('Production checks passed: matching shell/version, CSP, cache headers, closed fixtures, same-port PQ and legacy signed signaling');
 } finally { for (const socket of sockets) socket.terminate(); await runtime.close(); }

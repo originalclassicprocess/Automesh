@@ -1,6 +1,6 @@
 import { beforeEach, afterEach, describe, expect, it, vi } from 'vitest';
 import { IDBFactory } from 'fake-indexeddb';
-import { WebCryptoIdentity } from '../identity/webcrypto';
+import { PostQuantumIdentity } from '../identity/post-quantum';
 import { accountIdFromPublicKey } from '../addressing/account-id.js';
 import { openBrowserOwnerDevices } from './owner-browser';
 import { createPendingDeviceBrowser } from './pending-browser';
@@ -9,9 +9,9 @@ import { deviceComparisonCode } from './enrollment';
 import type { CoreEnvironment } from '../core/ports';
 import { createDeviceInvitation } from './links';
 const PASSWORD = 'Public-test-device-password-2026';
-let factory: IDBFactory, signer: WebCryptoIdentity, root: Uint8Array, owner: string, now: number, environment: CoreEnvironment;
+let factory: IDBFactory, signer: PostQuantumIdentity, root: Uint8Array, owner: string, now: number, environment: CoreEnvironment;
 beforeEach(async () => {
-  factory = new IDBFactory(); root = crypto.getRandomValues(new Uint8Array(32)); signer = new WebCryptoIdentity(); await signer.fromSeed(root);
+  factory = new IDBFactory(); root = crypto.getRandomValues(new Uint8Array(32)); signer = new PostQuantumIdentity(); await signer.fromSeed(root);
   owner = await accountIdFromPublicKey(await signer.getPublicKeyBytes()); now = 1800000000000;
   environment = { subtle: crypto.subtle, now: () => now, newId: () => crypto.randomUUID() }; vi.stubGlobal('localStorage', { getItem: () => null });
 });
@@ -25,6 +25,13 @@ async function fixture() {
   return { admin, host, vault, code, approval };
 }
 describe('seed-free device approval import', () => {
+  it('rejects a legacy device request under a PQ owner', async () => {
+    const admin=await openBrowserOwnerDevices({root,owner,signer,trusted:true,isCurrent:()=>true,environment,factory});
+    const host=createPendingDeviceBrowser({trusted:true,isCurrent:()=>true,factory,environment});
+    try {const vault=await host.create('Old device',PASSWORD,1);const code=await deviceComparisonCode(owner,vault.request,environment);
+      await expect(admin.approve(vault.request,{approved:true,comparisonCode:code})).rejects.toThrow('device_enrollment_denied');
+    } finally {admin.close();host.close();}
+  });
   it('replaces pending invitation context with the verified approval, keeping linked vault schema compatible', async () => {
     const f = await fixture(), deviceId = f.vault.deviceId;
     const authority = { url: 'https://node.example.test', nodeId: 'a'.repeat(32), publicKey: '04' + 'b'.repeat(128) };

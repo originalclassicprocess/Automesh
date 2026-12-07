@@ -1,6 +1,6 @@
 // Versioned opt-in overlay. Device addresses continue to use unmodified v1
 // transport authentication; this roster authorizes a LOGICAL account mapping.
-import { canonicalJson, type JsonValue } from '../core/canonical';
+import { canonicalJson as boundedCanonicalJson, type JsonValue } from '../core/canonical';
 import { signObject, verifyObject, UUID_PATTERN, type SignedObject } from '../core/objects';
 import { checkedTime, type CoreEnvironment } from '../core/ports';
 import type { IdentityProvider } from '../identity/identity';
@@ -66,3 +66,5 @@ export async function verifyMembership(value: unknown, anchor: MembershipAnchor,
 export function activeMembers(body: MembershipBody, now: number) {
   return body.devices.filter(m => m.revokedAt === null && m.certificate.record.expiresAt! > now);
 }
+
+function canonicalJson(value: unknown) { return boundedCanonicalJson(value, 512 * 1024); }

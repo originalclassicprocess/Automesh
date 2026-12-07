@@ -120,7 +120,7 @@ describe('independent pending device vault (not live enrollment)', () => {
   it('refuses unsafe passwords, missing storage, oversized/corrupt records and lost initialize races', async () => {
     await expect(createPendingDeviceVault('Phone', 'short', options())).rejects.toThrow('password_policy');
     const vault = await createPendingDeviceVault('Phone', PASSWORD, options()); vault.close();
-    const record = records.get(vault.deviceId)!; record.cipher = new ArrayBuffer(65537);
+    const record = records.get(vault.deviceId)!; record.cipher = new ArrayBuffer(512 * 1024 + 1);
     await expect(openPendingDeviceVault(vault.deviceId, PASSWORD, options())).rejects.toThrow('invalid');
     records.clear(); await expect(openPendingDeviceVault(vault.deviceId, PASSWORD, options())).rejects.toThrow('missing');
     await expect(createPendingDeviceVault('Phone', PASSWORD, { ...options(), records: { ...driver, compareAndSwap: async () => false } })).rejects.toThrow('conflict');

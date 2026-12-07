@@ -1,3 +1,4 @@
+import { isIdentitySignatureHex } from "../identity/profile";
 import {normalizeMessageDetails,type MessageDetails} from '$lib/chat/message-details';
 import {parseGroupArchive,retainArchives,type GroupArchive} from './recovery';
 import { restoreMembershipEvents, type MembershipEvent } from './membership-events';
@@ -9,7 +10,7 @@ import { normalizeFileOffer, type FileOffer } from '$lib/chat/file-transfer';
 import { parseGroupMentions, type GroupMention } from './mentions';
 import { parseGroupAction, retainGroupActions, type GroupAction } from './actions';
 import { parseGroupFileKey, parseGroupSeal, type GroupFileKey, type GroupNodeSeal } from './node-object';
-import { digest, encodedMls, GROUP_TEXT_BYTES, groupEpoch, groupMembers, groupTitle, GROUP_CHANGE_HISTORY, MAX_GROUPS, MAX_GROUP_MEMBERS, parseGroupFrame, parseGroupProfile, uuid,
+import { GROUP_MLS_PACKET_BYTES, digest, encodedMls, GROUP_TEXT_BYTES, groupEpoch, groupMembers, groupTitle, GROUP_CHANGE_HISTORY, MAX_GROUPS, MAX_GROUP_MEMBERS, parseGroupFrame, parseGroupProfile, uuid,
   validGroupProof, validGroupReceipt, type GroupCommit, type GroupFrame, type GroupLeave, type GroupOffer, type GroupPlan, type GroupProfile, type GroupProof, type GroupReceipt } from './protocol';
 
 export type GroupKeyDraft = { packet: string; init: string; leaf: string; signature: string };
@@ -186,7 +187,7 @@ export function restoreGroups(value: unknown): GroupRooms {
     const restoreRecords = (records: unknown, controls = false): GroupEntry[] =>
       (Array.isArray(records) ? records as GroupEntry[] : []).filter(entry => validPost(entry) && !!entry.action === controls &&
       (groupMembers(entry.audience) ? entry.audience : members).includes(entry.from) &&
-      digest(entry.hash) && encodedMls(entry.packet, 8192)).map(entry => {
+      digest(entry.hash) && encodedMls(entry.packet, GROUP_MLS_PACKET_BYTES)).map(entry => {
       const audience = groupMembers(entry.audience) ? entry.audience : members;
       const file = groupFileOffer(entry.file, entry.id);
       const action = parseGroupAction(entry.action);
@@ -262,9 +263,9 @@ export function restoreGroups(value: unknown): GroupRooms {
       ...(raw.receiveOnly===true?{receiveOnly:true as const}:{}),...(raw.restorePending===true?{restorePending:true as const}:{}),
       ...(raw.stateCapable&&typeof raw.stateCapable==='object'?{stateCapable:Object.fromEntries(members.flatMap(peer=>raw.stateCapable[peer]===true?[[peer,true as const]]:[]))}:{}),
       ...(repairRequest?.body.kind==='repair'&&repairRequest.body.repair?.type==='request'&&repairDraft&&encodedMls(repairDraft.packet)&&
-        repairRequest.body.repair.packet===repairDraft.packet&&[repairDraft.init,repairDraft.leaf,repairDraft.signature].every(value=>encodedMls(value,256))?{repair:{request:repairRequest,draft:repairDraft}}:{}),
+        repairRequest.body.repair.packet===repairDraft.packet&&[repairDraft.init,repairDraft.leaf].every(value=>encodedMls(value,256))&&encodedMls(repairDraft.signature,8192)?{repair:{request:repairRequest,draft:repairDraft}}:{}),
       ...(repairing?.body.kind==='repair'&&repairing.body.repair?.type==='request'?{repairing}:{}),
-      ...(Array.isArray(raw.pastStates)?{pastStates:raw.pastStates.slice(-GROUP_CHANGE_HISTORY).flatMap((state:unknown)=>{const a=state as {mls:string;epoch:number;members:string[];until?:number};return encodedMls(a?.mls,1048576)&&groupEpoch(a.epoch)&&groupMembers(a.members)&&(a.until===undefined||groupTimestamp(a.until)&&a.until<=Date.now()+7*86400000)?[a]:[];})}:{}), ...(Object.keys(profiles).length ? { profiles } : {}),
+      ...(Array.isArray(raw.pastStates)?{pastStates:raw.pastStates.slice(-GROUP_CHANGE_HISTORY).flatMap((state:unknown)=>{const a=state as {mls:string;epoch:number;members:string[];until?:number};return encodedMls(a?.mls,3*1048576)&&groupEpoch(a.epoch)&&groupMembers(a.members)&&(a.until===undefined||groupTimestamp(a.until)&&a.until<=Date.now()+7*86400000)?[a]:[];})}:{}), ...(Object.keys(profiles).length ? { profiles } : {}),
       ...(groupComposerDraft(raw.composerDraft) ? { composerDraft:groupComposerDraft(raw.composerDraft) } : {}),
       departed:typeof raw.departed === 'string' && isValidAccountId(raw.departed) ? raw.departed : undefined,
       leaving:storedFrame(raw.leaving, 'group-leave', raw.id),
@@ -276,15 +277,15 @@ export function restoreGroups(value: unknown): GroupRooms {
       ...(raw.recovery&&Number.isSafeInteger(raw.recovery.revision)&&raw.recovery.revision>0?{recovery:{revision:raw.recovery.revision,
         archives:retainArchives((Array.isArray(raw.recovery.archives)?raw.recovery.archives:[]).slice(-321).flatMap((value:unknown)=>{const a=parseGroupArchive(value);return a&&a.body.group===raw.id?[a]:[];})),
         ...(typeof raw.recovery.backupToken==='string'&&digest(raw.recovery.backupToken)?{backupToken:raw.recovery.backupToken}:{}),
-        applied:(Array.isArray(raw.recovery.applied)?raw.recovery.applied:[]).filter((value:unknown)=>typeof value==='string'&&/^[a-f0-9]{128}$/.test(value)).slice(-321)}}:{}),
+        applied:(Array.isArray(raw.recovery.applied)?raw.recovery.applied:[]).filter((value:unknown)=>typeof value==='string'&&isIdentitySignatureHex(value)).slice(-321)}}:{}),
       settingsNotices:Array.isArray(raw.settingsNotices)?raw.settingsNotices.slice(-48).flatMap((value:unknown)=>{const a=parseSettingsNotice(value);return a&&a.body.group===raw.id?[a]:[];}):undefined,
       plan, changes, appearance:restoreAppearance(raw.appearance,members), membershipEvents:restoreMembershipEvents(raw.membershipEvents),
       ...(Number.isSafeInteger(raw.activityAt) && raw.activityAt > 0 ? { activityAt:raw.activityAt } : {}),
       ...(Number.isSafeInteger(raw.nodeSequence)&&raw.nodeSequence>=0?{nodeSequence:raw.nodeSequence}:{}),
-      ...(encodedMls(raw.mls, 1048576) ? { mls:raw.mls } : {}),
+      ...(encodedMls(raw.mls, 3*1048576) ? { mls:raw.mls } : {}),
       ...(encodedMls(raw.welcome) ? { welcome:raw.welcome } : {}),
       ...(encodedMls(raw.welcome) && validGroupProof(raw.welcomeProof) ? { welcomeProof:raw.welcomeProof } : {}),
-      ...(draft && encodedMls(draft.packet) && [draft.init, draft.leaf, draft.signature].every(key => encodedMls(key, 256))
+      ...(draft && encodedMls(draft.packet) && [draft.init, draft.leaf].every(key => encodedMls(key, 256)) && encodedMls(draft.signature, 8192)
         ? { draft:{ packet:draft.packet, init:draft.init, leaf:draft.leaf, signature:draft.signature } } : {}),
     };
     if (Array.isArray(raw.actions)) room.actions = retainGroupActions(room, restoreRecords(raw.actions, true));

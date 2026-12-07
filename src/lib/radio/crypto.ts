@@ -1,3 +1,4 @@
+import { identityKeyVersion } from '../identity/profile';
 import { Aes256Gcm, CipherSuite, DhkemP256HkdfSha256, HkdfSha256 } from '@hpke/core';
 import type { IdentityProvider } from '$lib/identity/identity';
 import { accountIdFromPublicKey } from '$lib/addressing/account-id.js';
@@ -9,7 +10,7 @@ export const MAX_RADIO_TEXT_BYTES = 320, RADIO_CONTACT_LIFETIME = 24 * 60 * 6000
 const MAGIC = new Uint8Array([0x4d, 0x41, 0x52, 0x45, 1]), HEADER = 46;
 const suite = new CipherSuite({ kem: new DhkemP256HkdfSha256(), kdf: new HkdfSha256(), aead: new Aes256Gcm() });
 const encoder = new TextEncoder(), decoder = new TextDecoder('utf-8', { fatal: true });
-type ContactBody = { type: 'automesh-radio-contact'; version: 1; account: string; network: string; node: number; keyId: string; encryptionKey: string; created: number; expires: number };
+type ContactBody = { type: 'automesh-radio-contact'; version: 1; account: string; network: string; node: number; keyId: string; encryptionKey: string; radioKey?: string; created: number; expires: number };
 export type RadioContact = Signed<ContactBody>;
 // Secret material: serialize ONLY inside the profile's encrypted chat store.
 export type SavedRadioKey = { contact: RadioContact; privateKey: string };
@@ -23,17 +24,19 @@ export function packetId(packet: Uint8Array): string {
 export const digest = async (bytes: Uint8Array) => new Uint8Array(await crypto.subtle.digest('SHA-256', bytes.slice().buffer));
 export const encodeRadioContact = (contact: RadioContact) => CONTACT_PREFIX + base64(encoder.encode(JSON.stringify(contact)));
 export async function parseRadioContact(text: string, network: string, now = Date.now()): Promise<RadioContact> {
-  if (text.length > 2400 || !text.startsWith(CONTACT_PREFIX)) throw Error('radio_invalid_contact');
+  if (text.length > 20000 || !text.startsWith(CONTACT_PREFIX)) throw Error('radio_invalid_contact');
   let value: RadioContact;
   try { value = JSON.parse(decoder.decode(unbase64(text.slice(CONTACT_PREFIX.length)))) as RadioContact; }
   catch { throw Error('radio_invalid_contact'); }
   const b = value?.body;
-  if (!value || Object.keys(value).sort().join(',') !== 'body,publicKey,signature' || !b || Object.keys(b).sort().join(',') !== 'account,created,encryptionKey,expires,keyId,network,node,type,version' ||
+  if (!value || Object.keys(value).sort().join(',') !== 'body,publicKey,signature' || !b || Object.keys(b).sort().join(',') !== (b.radioKey ? 'account,created,encryptionKey,expires,keyId,network,node,radioKey,type,version' : 'account,created,encryptionKey,expires,keyId,network,node,type,version') ||
     b.type !== 'automesh-radio-contact' || b.version !== 1 || !hex32.test(b.network) || !hex16.test(b.keyId) ||
     !Number.isInteger(b.node) || b.node <= 0 || b.node >= 0xffffffff || !Number.isSafeInteger(b.created) || !Number.isSafeInteger(b.expires) ||
     b.created < 0 || b.expires <= b.created || b.expires - b.created > RADIO_CONTACT_LIFETIME ||
     typeof b.encryptionKey !== 'string' || !/^04[0-9a-f]{128}$/.test(b.encryptionKey)) throw Error('radio_invalid_contact');
   await verifyObject(value, 'radio-contact', b.account);
+  const version = identityKeyVersion(hexToBytes(value.publicKey));
+  if (version === 2 ? b.radioKey !== value.publicKey.slice(10, 140) : b.radioKey !== undefined) throw Error('radio_invalid_contact');
   if (b.network !== network) throw Error('radio_contact_network_mismatch');
   if (b.created > now + 300000) throw Error('radio_contact_from_future');
   if (b.expires <= now) throw Error('radio_contact_expired');
@@ -54,6 +57,7 @@ export class RadioCrypto {
     if (!hex32.test(network) || !Number.isInteger(node) || node <= 0 || node >= 0xffffffff) throw Error('radio_invalid_route');
     const keys = await suite.kem.generateKeyPair(), publicKey = await signer.getPublicKeyBytes();
     const body: ContactBody = { type: 'automesh-radio-contact', version: 1, account: await accountIdFromPublicKey(publicKey), network, node,
+      ...(identityKeyVersion(publicKey) === 2 ? { radioKey: bytesToHex(await signer.getRadioPublicKeyBytes!()) } : {}),
       keyId: bytesToHex(crypto.getRandomValues(new Uint8Array(16))), encryptionKey: bytesToHex(new Uint8Array(await suite.kem.serializePublicKey(keys.publicKey))), created: now, expires: now + RADIO_CONTACT_LIFETIME };
     return new RadioCrypto(await signObject(body, 'radio-contact', signer), signer, keys);
   }
@@ -92,7 +96,7 @@ export class RadioCrypto {
     try {
       const context = await suite.createSenderContext({ recipientPublicKey: await suite.kem.deserializePublicKey(hexToBytes(peer.body.encryptionKey)), info: aad });
       const body = concat(header, new Uint8Array(context.enc), new Uint8Array(await context.seal(plain, aad)));
-      const signature = await this.signer.sign(signedBytes(peer.body.network, this.contact.body.account, peer.body.account, body));
+      const signature = await (this.signer.signRadio?.bind(this.signer) ?? this.signer.sign.bind(this.signer))(signedBytes(peer.body.network, this.contact.body.account, peer.body.account, body));
       this.active(Date.now()); return concat(body, signature);
     } finally { plain.fill(0); }
   }
@@ -104,7 +108,7 @@ export class RadioCrypto {
     const timestamp = Number(rawTime);
     if (timestamp < this.contact.body.created - 300000 || timestamp > now + 300000) throw Error('radio_invalid_timestamp');
     const body = packet.slice(0, -64);
-    if (!await verify(signedBytes(peer.body.network, peer.body.account, this.contact.body.account, body), packet.slice(-64), await importPublicKey(hexToBytes(peer.publicKey)))) throw Error('radio_invalid_signature');
+    if (!await verify(signedBytes(peer.body.network, peer.body.account, this.contact.body.account, body), packet.slice(-64), await importPublicKey(hexToBytes(peer.body.radioKey ?? peer.publicKey)))) throw Error('radio_invalid_signature');
     const aad = signedBytes(peer.body.network, peer.body.account, this.contact.body.account, packet.slice(0, HEADER));
     const context = await suite.createRecipientContext({ recipientKey: this.keys!.privateKey, enc: packet.slice(HEADER, HEADER + 65), info: aad });
     const plain = new Uint8Array(await context.open(packet.slice(HEADER + 65, -64), aad));
@@ -116,13 +120,13 @@ export class RadioCrypto {
   }
   async receipt(peer: RadioContact, packet: Uint8Array): Promise<Uint8Array> {
     this.checkPeer(peer, Date.now()); const body = concat(MAGIC, new Uint8Array([2]), idBytes(packetId(packet)), await digest(packet));
-    const signature = await this.signer.sign(signedBytes(peer.body.network, this.contact.body.account, peer.body.account, body));
+    const signature = await (this.signer.signRadio?.bind(this.signer) ?? this.signer.sign.bind(this.signer))(signedBytes(peer.body.network, this.contact.body.account, peer.body.account, body));
     this.active(Date.now()); return concat(body, signature);
   }
   async verifyReceipt(peer: RadioContact, receipt: Uint8Array, expectedDigest: Uint8Array): Promise<void> {
     this.checkPeer(peer, Date.now());
     if (packetKind(receipt) !== 2 || receipt.length !== 118 || bytesToHex(receipt.slice(22, 54)) !== bytesToHex(expectedDigest) ||
-      !await verify(signedBytes(peer.body.network, peer.body.account, this.contact.body.account, receipt.slice(0, 54)), receipt.slice(54), await importPublicKey(hexToBytes(peer.publicKey)))) throw Error('radio_invalid_receipt');
+      !await verify(signedBytes(peer.body.network, peer.body.account, this.contact.body.account, receipt.slice(0, 54)), receipt.slice(54), await importPublicKey(hexToBytes(peer.body.radioKey ?? peer.publicKey)))) throw Error('radio_invalid_receipt');
     this.active(Date.now());
   }
   static isReceipt(packet: Uint8Array): boolean { return packetKind(packet) === 2; }

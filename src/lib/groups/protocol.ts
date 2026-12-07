@@ -1,7 +1,8 @@
 import {parseSettingsNotice,type GroupSettingsNotice} from './appearance';
 import {parseGroupArchive,type GroupArchive} from './recovery';
 import { notificationRoute, type NotificationRoute } from '$lib/notifications/state';
-import { isValidAccountId } from '$lib/addressing/bech32m.js';
+import { decodeAccountAddress, isValidAccountId } from '$lib/addressing/bech32m.js';
+import { validIdentityBase64 } from '../identity/profile';
 import { FILE_CHUNK_BYTES } from '$lib/chat/file-transfer';
 import { parseGroupSeal, type GroupNodeSeal } from './node-object';
 import { parseGroupAppearance, type GroupAppearance } from './appearance';
@@ -15,7 +16,8 @@ export const GROUP_KEY_HISTORY = 4;
 export const GROUP_CHANGE_HISTORY = 24;
 export const GROUP_TEXT_BYTES = 2048;
 export const GROUP_PACKET_BYTES = 40 * 1024;
-export const GROUP_MLS_PACKET_BYTES = 8192;
+export const GROUP_MLS_PACKET_BYTES = 48 * 1024;
+export const GROUP_CONTROL_BYTES = 1024 * 1024;
 export const GROUP_RECEIPT_BATCH = 24;
 export const GROUP_PREFIX = '\u0000automesh-group-v1:';
 export const MAX_GROUPS = 12;
@@ -24,10 +26,29 @@ const account = (value: unknown): value is string => typeof value === 'string' &
 export const digest = (value: unknown): value is string => typeof value === 'string' && /^[0-9a-f]{64}$/.test(value);
 export const groupTitle = (value: unknown): value is string =>
   typeof value === 'string' && value.trim() === value && value.length > 0 && value.length <= 60 && !/[\u0000-\u001f\u007f]/.test(value);
-export const groupMembers = (value: unknown): value is string[] =>
-  Array.isArray(value) && value.length >= 1 && value.length <= MAX_GROUP_MEMBERS &&
-  new Set(value).size === value.length && value.every(account);
-export const encodedMls = (value: unknown, limit = 28000): value is string =>
+// Only immutable, checksum-verified public addresses are cached. The bound is
+// independent of history size; malformed inputs are never retained.
+const memberVersions = new Map<string, 1 | 2>();
+export function groupMembers(value: unknown): value is string[] {
+  if (!Array.isArray(value) || value.length < 1 || value.length > MAX_GROUP_MEMBERS || new Set(value).size !== value.length) return false;
+  // Decode each address once. Restoration validates this roster for every
+  // retained post; repeating full checksum verification multiplies history cost.
+  let version: 1 | 2 | undefined;
+  for (const id of value) {
+    if (typeof id !== 'string') return false;
+    let next = memberVersions.get(id);
+    if (next === undefined) {
+      next = decodeAccountAddress(id)?.version;
+      if (next === undefined) return false;
+      if (memberVersions.size >= 512) memberVersions.delete(memberVersions.keys().next().value!);
+      memberVersions.set(id, next);
+    }
+    if (version !== undefined && next !== version) return false;
+    version = next;
+  }
+  return true;
+}
+export const encodedMls = (value: unknown, limit = GROUP_CONTROL_BYTES): value is string =>
   typeof value === 'string' && value.length >= 4 && value.length <= limit && /^[A-Za-z0-9+/]+={0,2}$/.test(value) && value.length % 4 === 0;
 
 export type GroupProof = { publicKey: string; signature: string };
@@ -38,10 +59,19 @@ export function validGroupSavedReceipt(value:unknown):value is GroupSavedReceipt
 }
 export type GroupProfile = GroupProof & { by: string; nickname: string; revision: number };
 
+// Shape checks are repeated for every record on durable history restoration.
+// Cache only canonical public strings, never cryptographic authorization.
+// Bounded to at most 512 proofs (under 4 million base64 characters).
+const proofShapes = new Map<string, string>();
 export function validGroupProof(value: unknown): value is GroupProof {
   if (!value || typeof value !== 'object') return false;
   const { publicKey, signature } = value as GroupProof;
-  return encodedMls(publicKey, 88) && publicKey.length === 88 && encodedMls(signature, 88) && signature.length === 88;
+  if (typeof publicKey !== 'string' || typeof signature !== 'string') return false;
+  if (proofShapes.get(signature) === publicKey) return true;
+  if (!validIdentityBase64(publicKey, signature)) return false;
+  if (proofShapes.size >= 512) proofShapes.delete(proofShapes.keys().next().value!);
+  proofShapes.set(signature, publicKey);
+  return true;
 }
 
 export function validGroupReceipt(value: unknown): value is GroupReceipt {
@@ -166,7 +196,7 @@ export function parseGroupFrame(value: unknown): GroupFrame | null {
           typeof inventory.last !== 'boolean' || actionKnown === undefined)) return null;
       return { type:'sync', group, known:frame.known, seen, ...(digest(frame.context)?{context:frame.context}:{}), hasWelcome:frame.hasWelcome, epoch:groupEpoch(frame.epoch) ? frame.epoch : undefined,
         ...(frame.appearanceKnown&&typeof frame.appearanceKnown==='object'&&!Array.isArray(frame.appearanceKnown)&&Object.keys(frame.appearanceKnown).length<=11&&
-          Object.entries(frame.appearanceKnown).every(([key,v])=>(key==='settings'||account(key))&&typeof v==='string'&&v.length===88)?{appearanceKnown:frame.appearanceKnown as Record<string,string>}:{}),
+          Object.entries(frame.appearanceKnown).every(([key,v])=>(key==='settings'||account(key))&&typeof v==='string'&&(v.length===88||v.length===4504))?{appearanceKnown:frame.appearanceKnown as Record<string,string>}:{}),
         requestEpoch:frame.requestEpoch === true, ...(profiles?.length ? { profiles } : {}), ...(actionKnown !== undefined ? { actionKnown } : {}),
         ...(frame.paged === true ? { paged:true as const } : {}), ...(inventory ? { inventory:{ id:inventory.id, part:inventory.part, last:inventory.last } } : {}) };
     }
@@ -201,7 +231,7 @@ function parseMembershipFrame(frame: Record<string, unknown>, group: string): Me
           members:frame.members, key:frame.key, ...(frame.rotate===true?{rotate:true as const}:{}), proof } : null;
     case 'group-commit':
       return encodedMls(frame.packet) && (frame.welcome === undefined || encodedMls(frame.welcome)) &&
-        frame.packet.length + (frame.welcome?.length ?? 0) <= GROUP_PACKET_BYTES - 1024
+        frame.packet.length + (frame.welcome?.length ?? 0) <= GROUP_CONTROL_BYTES - 16384
         ? { ...ref, type:frame.type, packet:frame.packet, welcome:frame.welcome, proof } : null;
     case 'group-ready':
       return account(frame.by) ? { ...ref, type:frame.type, by:frame.by, proof } : null;

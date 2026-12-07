@@ -1,3 +1,4 @@
+import { decodeAccountAddress } from '../addressing/bech32m.js';
 import { SecureSessions } from './secure-session';
 import { IntroductionRelay } from '../transport/introduction-relay';
 import type { IntroductionPort } from '../transport/introduction-relay';
@@ -64,7 +65,7 @@ export class OnlineIntroduction {
         this.readyPeers.add(peer); this.touched.set(peer, Date.now());
         const epoch = this.epochs.get(peer);
         void this.exchange(peer).catch(() => this.failed(peer, epoch));
-      });
+      }, { version: decodeAccountAddress(o.identity.address)?.version ?? 1 });
     this.relay.onPeer((peer, joined) => {
       if (!joined) {
         this.epochs.delete(peer);
@@ -168,7 +169,7 @@ export class OnlineIntroduction {
       this.guard(peer, epoch); await this.options.authorize(peer); this.guard(peer, epoch);
       if (!this.isReady(peer)) throw Error('introduction_unavailable');
       const bytes = encoder.encode(JSON.stringify(packet));
-      if (bytes.length > 18000) throw Error('introduction_too_large');
+      if (bytes.length > 32768) throw Error('introduction_too_large');
       try {
         const frame = await this.sessions.encrypt(peer, bytes); this.guard(peer, epoch);
         await this.sendFrame(peer, frame);

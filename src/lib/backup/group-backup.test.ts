@@ -14,9 +14,9 @@ import {deriveChatStoreKey,saveLocalSessionData,loadLocalChatData,loadLocalFileD
 it('round trips a real MLS group and exact files through disk + encrypted archive; restores receive-only with no previous sends or node credentials',async()=>{
   vi.stubGlobal('indexedDB',new IDBFactory());vi.stubGlobal('IDBKeyRange',IDBKeyRange);
   vi.stubGlobal('localStorage',{getItem:()=>null,setItem:()=>{}});
-  const phrases=['abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about','legal winner thank year wave sausage worth useful legal winner thank yellow'];
+  const phrases=[Array(23).fill('abandon').join(' ')+' art','legal winner thank year wave sausage worth useful legal winner thank year wave sausage worth useful legal winner thank year wave sausage worth title'];
   const storedFiles=new Map<string,Uint8Array>();
-  const accounts=await Promise.all(phrases.map(accountFromMnemonic)),rooms:GroupRooms[]=[[],[]],controllers:GroupController[]=[],errors:unknown[]=[];
+  const accounts=await Promise.all(phrases.map(phrase => accountFromMnemonic(phrase,2))),rooms:GroupRooms[]=[[],[]],controllers:GroupController[]=[],errors:unknown[]=[];
   let online=true;
   try{
     for(const [index,a] of accounts.entries())controllers.push(new GroupController({self:a.accountId,identity:a.provider,active:()=>true,allowed:()=>true,contact:()=>true,rooms:()=>rooms[index],

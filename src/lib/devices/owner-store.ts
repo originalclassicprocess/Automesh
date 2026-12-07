@@ -1,4 +1,4 @@
-import { canonicalJson } from '../core/canonical';
+import { canonicalJson as boundedCanonicalJson } from '../core/canonical';
 import { validateSealedCoreRecord, type CoreRecordStore, type SealedCoreRecord } from '../core/durable-state';
 import { checkedTime, MemoryReplayStore, type CoreEnvironment } from '../core/ports';
 import { UUID_PATTERN, signObject, type SignedObject } from '../core/objects';
@@ -151,3 +151,5 @@ export function createOwnerDeviceStore(options: { owner: string; signer: Identit
     close() { key = null; }
   });
 }
+
+function canonicalJson(value: unknown) { return boundedCanonicalJson(value, 512 * 1024); }

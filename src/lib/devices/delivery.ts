@@ -1,6 +1,6 @@
 // Opt-in logical-account fan-out over authenticated ENCRYPTED device channels.
 // Never wire sendEncrypted/receive to raw signaling or an unauthenticated node.
-import { canonicalJson } from '../core/canonical';
+import { canonicalJson as boundedCanonicalJson } from '../core/canonical';
 import { UUID_PATTERN } from '../core/objects';
 import { checkedTime, type CoreEnvironment } from '../core/ports';
 import { validateSealedCoreRecord, type CoreRecordStore, type SealedCoreRecord } from '../core/durable-state';
@@ -229,3 +229,5 @@ export function createDeviceDelivery(options: { owner: string; device: string; k
     close() { key = null; }
   });
 }
+
+function canonicalJson(value: unknown) { return boundedCanonicalJson(value, 512 * 1024); }

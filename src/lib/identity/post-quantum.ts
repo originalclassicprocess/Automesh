@@ -13,7 +13,7 @@ const concat = (...parts: Uint8Array[]) => {
   return result;
 };
 
-// Explicit opt-in until every node/group/account path supports identity v2.
+// Identity v2 is the default for new accounts; legacy accounts select v1 explicitly.
 // Both signatures are mandatory; a valid classical signature is never fallback.
 export class PostQuantumIdentity implements IdentityProvider {
   private classical = new WebCryptoIdentity();
@@ -85,6 +85,17 @@ export class PostQuantumIdentity implements IdentityProvider {
 
   async verify(data: Uint8Array, signature: Uint8Array): Promise<boolean> {
     return verifyIdentitySignature(await this.getPublicKeyBytes(), data, signature);
+  }
+
+  async signRadio(data: Uint8Array): Promise<Uint8Array> {
+    if (!this.publicKey) throw Error('identity_not_initialized');
+    const generation = this.generation;
+    const result = await this.classical.sign(data); this.current(generation); return result;
+  }
+
+  async getRadioPublicKeyBytes(): Promise<Uint8Array> {
+    if (!this.publicKey) throw Error('identity_not_initialized');
+    return this.classical.getPublicKeyBytes();
   }
 
   async getPublicKeyBytes(): Promise<Uint8Array> {

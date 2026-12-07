@@ -1,7 +1,7 @@
 import { it,expect,vi } from 'vitest';
 import { IDBFactory } from 'fake-indexeddb';
 import { ChatService } from '../chat/ChatService';
-import { WebCryptoIdentity } from '../identity/webcrypto';
+import { PostQuantumIdentity } from '../identity/post-quantum';
 import { accountIdFromPublicKey } from '../addressing/account-id.js';
 import { TRANSPORT_CAPABILITIES, type Transport, type Peer, type TransportMessage, type TransportStatus } from '../transport/transport';
 import type { CoreRecordStore, SealedCoreRecord } from '../core/durable-state';
@@ -26,9 +26,9 @@ function records():CoreRecordStore{const map=new Map<string,SealedCoreRecord>();
 const key=()=>crypto.subtle.generateKey({name:'AES-GCM',length:256},false,['encrypt','decrypt']);
 it('uses real MAE and live nonce-bound owner policy for node-free text, independent keys and immediate known revocation',async()=>{
   vi.stubGlobal('indexedDB',new IDBFactory());vi.stubGlobal('localStorage',{getItem:()=>null});
-  const first=new WebCryptoIdentity(),second=new WebCryptoIdentity();await first.create();await second.create();const env=webCryptoEnvironment();
+  const first=new PostQuantumIdentity(),second=new PostQuantumIdentity();await first.create();await second.create();const env=webCryptoEnvironment();
   const a=await accountIdFromPublicKey(await first.getPublicKeyBytes()),b=await accountIdFromPublicKey(await second.getPublicKeyBytes());
-  const phone=await createDeviceRequest('Private phone',env),c=phone.request.record.author;
+  const phone=await createDeviceRequest('Private phone',env,2),c=phone.request.record.author;
   const alice=createOwnerDeviceStore({owner:a,signer:first,key:await key(),records:records(),environment:env,guard:()=>{}});
   const bob=createOwnerDeviceStore({owner:b,signer:second,key:await key(),records:records(),environment:env,guard:()=>{}});
   await alice.setPrimaryEnabled(true,true);await bob.setPrimaryEnabled(true,true);

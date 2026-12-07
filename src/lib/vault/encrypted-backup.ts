@@ -52,7 +52,7 @@ async function idFor(phrase: string, version: 1 | 2 = 1): Promise<string> {
 async function checkedProfiles(phrase: string, accountId: string, value: unknown): Promise<ProfileRegistry> {
   const master = await mnemonicToSeed(phrase);
   let root: Uint8Array | undefined;
-  try { root = await deriveIdentitySeed(master); return await verifyProfileRegistry(root, accountId, value); }
+  try { root = await deriveIdentitySeed(master, decodeAccountAddress(accountId)?.version ?? 1); return await verifyProfileRegistry(root, accountId, value); }
   finally { master.fill(0); root?.fill(0); }
 }
 
@@ -66,8 +66,6 @@ export async function createEncryptedBackup(seed: Uint8Array, password: string, 
   const snapshot = profiles === undefined ? undefined : profileRegistrySnapshot(profiles);
   const identityVersion = decodeAccountAddress(accountId)?.version;
   if (!identityVersion) throw new Error('backup_account_mismatch');
-  // Full profile derivation is a separate migration gate. Do not silently drop it.
-  if (identityVersion === 2 && snapshot) throw new Error('backup_pq_profiles_not_supported');
   const phrase = new TextDecoder('utf-8', { fatal: true }).decode(seed);
   if (!validateMnemonic(phrase, wordlist) || await idFor(phrase, identityVersion) !== accountId) throw new Error('backup_account_mismatch');
   const verifiedProfiles = snapshot ? await checkedProfiles(phrase, accountId, snapshot) : undefined;
@@ -90,12 +88,11 @@ export async function createEncryptedBackup(seed: Uint8Array, password: string, 
 }
 
 export async function openEncryptedBackup(serialized: string, password: string, expectedAccountId = '',
-  options: { allowPostQuantum?: boolean } = {}): Promise<OpenedBackup> {
+  options: { allowPostQuantum?: boolean } = { allowPostQuantum: true }): Promise<OpenedBackup> {
   if (encoder.encode(serialized).byteLength > MAX_BACKUP_BYTES) throw new Error('backup_too_large');
   let raw: Record<string, unknown>;
   try { raw = JSON.parse(serialized); } catch { throw new Error('backup_invalid'); }
-  // Existing UI cannot initialize a v2 profile yet: it must fail before import,
-  // rather than recover this seed as a different classical account.
+  // An explicitly restricted reader must fail before changing any account.
   if (raw?.version === 3 && !options.allowPostQuantum) throw new Error('backup_identity_update_required');
   if (!raw || typeof raw !== 'object' || Array.isArray(raw) || raw.format !== 'automesh-account-backup' ||
       (raw.version !== 1 && raw.version !== 2 && raw.version !== 3) || raw.kdf !== 'PBKDF2-SHA256' || raw.iterations !== ITERATIONS || raw.encryption !== 'AES-256-GCM' ||
@@ -121,8 +118,10 @@ export async function openEncryptedBackup(serialized: string, password: string, 
         typeof payload.createdAt !== 'string' || !Number.isFinite(Date.parse(payload.createdAt))) throw new Error('backup_invalid');
     if (expectedAccountId && payload.accountId !== expectedAccountId) throw new Error('backup_wrong_account');
     if (Object.keys(payload).sort().join(',') !== (version === 1 ? 'accountId,createdAt,derivation,nickname,seed,version' :
-      version === 2 ? 'accountId,createdAt,derivation,nickname,profiles,seed,version' : 'accountId,createdAt,derivation,identityVersion,nickname,seed,version')) throw new Error('backup_invalid');
-    const profiles = version === 2 ? await checkedProfiles(payload.seed, payload.accountId, payload.profiles) : undefined;
+      version === 2 ? 'accountId,createdAt,derivation,nickname,profiles,seed,version' :
+      payload.profiles === undefined ? 'accountId,createdAt,derivation,identityVersion,nickname,seed,version' :
+        'accountId,createdAt,derivation,identityVersion,nickname,profiles,seed,version')) throw new Error('backup_invalid');
+    const profiles = version === 2 || version === 3 && payload.profiles !== undefined ? await checkedProfiles(payload.seed, payload.accountId, payload.profiles) : undefined;
     return { seed: encoder.encode(payload.seed), accountId: payload.accountId, nickname: cleanNickname(payload.nickname),
       ...(identityVersion === 2 ? { identityVersion: 2 as const } : {}), ...(profiles ? { profiles } : {}) };
   } finally { bytes.fill(0); }

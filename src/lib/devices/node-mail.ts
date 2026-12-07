@@ -1,3 +1,4 @@
+import { isKemPublicKeyHex } from "../identity/profile";
 import type { IdentityProvider } from '../identity/identity';
 import type { SignedObject } from '../core/objects';
 import type { CoreRecordStore } from '../core/durable-state';
@@ -5,7 +6,7 @@ import type { DirectoryAuthority } from './membership';
 import { encryptedDeviceJournal } from './journal';
 import { newDevicePrekey, openDeviceMail, sealDeviceMail, signDevice, type DeviceMail, type DevicePrekey, type DevicePrekeys, type DeviceSigned } from './node-mail-crypto';
 import { cipherDigest, unbase64, base64 } from '../node/offline-crypto';
-import { canonicalJson } from '../core/canonical';
+import { canonicalJson as boundedCanonicalJson } from '../core/canonical';
 import { verifyDeviceTransport, DEVICE_DIRECTORY, DEVICE_MAIL_TTL } from '../../../nodes/packages/protocol/src/devices.js';
 type Pending = { target: string; targetOwner: string; eventId: string; kind: string; packet: string; mail: DeviceSigned<DeviceMail>; uploaded: boolean; received: boolean };
 type Receipt = { id: string; expiresAt: number; signed: DeviceSigned<any>; confirmed: boolean };
@@ -33,7 +34,7 @@ export function createDeviceNodeMail(options: { owner: string; device: string; i
     if (state.keys.filter(k => k.expiresAt > now + 3600000).length < 8) {
       if (state.keys.length + 16 > 512) throw new Error('device_keys_capacity');
       const keys: DevicePrekey[] = [];
-      for (let i = 0; i < 16; i++) { keys.push(await newDevicePrekey(now + DEVICE_MAIL_TTL)); guard(); }
+      for (let i = 0; i < 16; i++) { keys.push(await newDevicePrekey(now + DEVICE_MAIL_TTL, options.device.length === 64 ? 2 : 1)); guard(); }
       const bundle = await signDevice('prekeys', { protocol: DEVICE_DIRECTORY, owner: options.owner, device: options.device,
         nodeId: authority.nodeId, expiresAt: now + DEVICE_MAIL_TTL, keys: keys.map(({ id, publicKey }) => ({ id, publicKey })) }, options.identity); guard();
       await journal.change(saved => { saved.keys.push(...keys); saved.bundles.push(bundle); });
@@ -86,7 +87,7 @@ export function createDeviceNodeMail(options: { owner: string; device: string; i
       if (bundle.body.protocol !== DEVICE_DIRECTORY || bundle.body.owner !== targetOwner || bundle.body.device !== target || bundle.body.nodeId !== authority.nodeId ||
         !Number.isSafeInteger(bundle.body.expiresAt) || bundle.body.expiresAt <= Date.now() || bundle.body.expiresAt > Date.now() + DEVICE_MAIL_TTL ||
         !Array.isArray(bundle.body.keys) || !bundle.body.keys.length || bundle.body.keys.length > 32 ||
-        !/^[a-f0-9]{32}$/.test(allocated.key?.id) || !/^04[a-f0-9]{128}$/.test(allocated.key?.publicKey) ||
+        !/^[a-f0-9]{32}$/.test(allocated.key?.id) || !isKemPublicKeyHex(allocated.key?.publicKey) ||
         !bundle.body.keys.some(k => k.id === allocated.key?.id && k.publicKey === allocated.key?.publicKey) || !/^[a-f0-9]{32}$/.test(allocated.allocation)) throw new Error('device_prekeys_invalid');
       const content = JSON.stringify({ protocol: 'automesh-device-mail-content-v2', packet: text, senderPolicy });
       const mail = await sealDeviceMail({ nodeId: authority.nodeId, from: options.device, fromOwner: options.owner, toOwner: targetOwner,
@@ -177,3 +178,5 @@ export function createDeviceNodeMail(options: { owner: string; device: string; i
     inspect: journal.read
   });
 }
+
+function canonicalJson(value: unknown) { return boundedCanonicalJson(value, 512 * 1024); }

@@ -13,7 +13,7 @@
   import { deviceLink, type PairingChannel } from './links';
   import { webCryptoEnvironment } from '../core/ports';
   import { isLocalHost } from '../transport/client-config';
-  import { createPairingChannel, pairingRequest, encryptPairingPacket, decryptPairingPacket, verifyPairingRequest, verifyPairingComplete } from './pairing';
+  import { createPairingChannel, pairingRequest, encryptPairingPacket, decryptPairingPacket, verifyPairingRequest, verifyPairingComplete, publishPairingInvitation } from './pairing';
   let { store, publish, invitation, prepare, setupNode, internetAllowed = true, mode = 'direct', nodeUrl = '', connection = '', connecting = false, enrollmentPaused = false, transferContacts, transferHistory }: {
     store?: OwnerDeviceStore; publish(): Promise<SignedObject>; invitation?: (channel: PairingChannel) => Promise<SignedObject>;
     prepare(): Promise<void>; setupNode(text: string, code: string): Promise<void>; internetAllowed?: boolean; mode?: 'node' | 'direct'; nodeUrl?: string; connection?: string; connecting?: boolean; enrollmentPaused?: boolean; transferContacts?: () => Promise<void>; transferHistory?: (device: string, label: string) => void;
@@ -47,7 +47,7 @@
       if (!current(token)) { void pairingRequest(relay.channel.origin, 'cancel', { id: relay.channel.id }, relay.ownerToken).catch(() => {}); return; }
       channel = relay.channel; ownerToken = relay.ownerToken;
       const signed = await invitation(channel); if (!current(token)) return; invite = signed;
-      const text = deviceLink({ kind: 'invite', value: signed }, location.origin);
+      const text = await publishPairingInvitation(channel, ownerToken, signed);
       const image = await QRCode.toDataURL(text, { width: 768, margin: 4, errorCorrectionLevel: 'M' });
       if (!current(token)) return; link = text; qr = image; expiresAt = signed.record.expiresAt!; clock = Date.now(); step = 'qr'; schedule();
     } catch { if (current(token)) error = 'Не удалось открыть подключение. Проверьте связь и повторите. QR ещё не создан, права не выданы.'; }

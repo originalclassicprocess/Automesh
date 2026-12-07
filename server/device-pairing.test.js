@@ -36,3 +36,10 @@ it('bounds expiry, capacity, input, browser origins and authorization', async ()
   now += 600001; expect((await call('read',{id},ownerToken)).status).toBe(404);
   expect((await call('create',{id,ownerToken,joinToken})).status).toBe(201);
 });
+it('only the owner can publish one immutable encrypted invitation for a short PQ QR', async () => {
+  const call = await fixture(); await call('create', { id, ownerToken, joinToken });
+  expect((await call('invite', { id, packet }, joinToken)).status).toBe(404);
+  expect((await call('invite', { id, packet }, ownerToken)).status).toBe(200);
+  expect((await (await call('mine', { id }, joinToken)).json()).invitation).toBe(packet);
+  expect((await call('invite', { id, packet: 'b'.repeat(100) }, ownerToken)).status).toBe(409);
+});

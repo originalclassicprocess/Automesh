@@ -133,6 +133,18 @@ async function signedFrame(identity: Awaited<ReturnType<typeof createIdentity>>,
 }
 
 describe('identity and signed chat messages', () => {
+  it('serializes multiple large PQ group controls per peer, without partial deliveries or transport oversize', async () => {
+    const p = await connectedPair(2), frames: string[] = [];
+    p.receiver.onGroupFrame((_peer, frame) => { frames.push(frame.group); });
+    try {
+      const groups = Array.from({ length: 4 }, () => crypto.randomUUID());
+      await Promise.all(groups.map(group => p.sender.sendGroupFrame(p.receiverIdentity.address, {
+        type: 'welcome', group, packet: btoa('x'.repeat(65000)),
+      })));
+      await vi.waitFor(() => expect(frames).toEqual(groups), { timeout: 10000 });
+      expect(p.senderTransport.sentMessages.every(m => m.payload.length <= p.senderTransport.capabilities.maxMessageBytes)).toBe(true);
+    } finally { await p.sender.disconnect(); await p.receiver.disconnect(); }
+  });
   it('negotiates updates as an authenticated control without chat rows or receipts',async()=>{
     const p=await connectedPair(),received=vi.fn(),a=vi.fn(),b=vi.fn(),ar=vi.fn(),br=vi.fn(),receipt=vi.fn();p.sender.onMessageFeatures(a);p.receiver.onMessageFeatures(b);p.receiver.onMessage(received);
     p.sender.onReactionFeatures(ar);p.receiver.onReactionFeatures(br);p.receiver.onReceipt(receipt);

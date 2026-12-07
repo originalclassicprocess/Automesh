@@ -1,4 +1,5 @@
-import { Aes256Gcm, CipherSuite, DhkemP256HkdfSha256, HkdfSha256 } from '@hpke/core';
+import { isIdentityPublicKeyHex, isIdentitySignatureHex, isKemPublicKeyHex } from "../identity/profile";
+import { generateProfilePrekey, publicPrekey, privatePrekey, prekeyVersionFor, requirePrekeyProfile } from '../crypto/prekey-profile';
 import type { IdentityProvider } from '$lib/identity/identity';
 import { accountIdFromPublicKey } from '$lib/addressing/account-id.js';
 import { importPublicKey, verify } from '$lib/message/envelope';
@@ -12,7 +13,6 @@ import {isValidAccountId} from '$lib/addressing/bech32m.js';
 import {validateRecipientGrant} from './recipient-inbox.js';
 import {importP256Private} from './p256-private';
 import type { GroupNodeSeal } from '$lib/groups/node-object';
-const suite = new CipherSuite({ kem: new DhkemP256HkdfSha256(), kdf: new HkdfSha256(), aead: new Aes256Gcm() });
 const hex = (v: Uint8Array) => [...v].map(x => x.toString(16).padStart(2, '0')).join('');
 const raw = (v: string) => Uint8Array.from(v.match(/../g)!, x => parseInt(x, 16));
 export type CourierKey = { id: string; publicKey: string; privateKey: string; peer: string; expiresAt: number;
@@ -44,7 +44,7 @@ export async function signCourier<T>(purpose: string, body: T, identity: Identit
   return { body, publicKey: hex(await identity.getPublicKeyBytes()), signature: hex(await identity.sign(courierBytes(purpose, body))) };
 }
 export async function verifyCourier(value: Signed<unknown>, purpose: string, address: string) {
-  if (!value || !/^04[a-f0-9]{128}$/.test(value.publicKey) || !/^[a-f0-9]{128}$/.test(value.signature) ||
+  if (!value || !isIdentityPublicKeyHex(value.publicKey) || !isIdentitySignatureHex(value.signature) ||
       await accountIdFromPublicKey(raw(value.publicKey)) !== address ||
       !await verify(courierBytes(purpose, value.body), raw(value.signature), await importPublicKey(raw(value.publicKey)))) throw new Error('invalid_courier_signature');
 }
@@ -61,16 +61,16 @@ export function validateCourierBundle(bundle: CourierBundle, from: string, to: s
   if (b?.attachmentProtocol !== undefined && (typeof b.attachmentProtocol !== 'string' || b.attachmentProtocol.length > 64 || !Number.isSafeInteger(b.maxFileBytes) || b.maxFileBytes! < 0 || b.maxFileBytes! > ATTACHMENT_CAPABILITY_CEILING)) throw new Error('invalid_courier_bundle');
   if (!b || b.protocol !== COURIER_PROTOCOL || b.from !== from || b.to !== to || !Number.isSafeInteger(b.expiresAt) ||
       (!allowExpired&&b.expiresAt <= Date.now()) || b.expiresAt > Date.now() + COURIER_TTL || !Array.isArray(b.keys) || b.keys.length > 32 || !b.keys.length ||
-      new Set(b.keys.map(k => k.id)).size !== b.keys.length || b.keys.some(k => !/^[a-f0-9]{32}$/.test(k.id) || !/^04[a-f0-9]{128}$/.test(k.publicKey))) throw new Error('invalid_courier_bundle');
+      new Set(b.keys.map(k => k.id)).size !== b.keys.length || b.keys.some(k => !/^[a-f0-9]{32}$/.test(k.id) || !isKemPublicKeyHex(k.publicKey))) throw new Error('invalid_courier_bundle');
   return bundle;
 }
 export async function generateCourierKey(peer: string, expiresAt: number, options?:{retainUntil:number;directory?:KeySource;issuedAt?:number}): Promise<CourierKey> {
   if(options)validateKeyLifetime(expiresAt,options.retainUntil);
   if(options?.directory){validateKeySource(options.directory);if(!Number.isSafeInteger(options.issuedAt)||expiresAt!==options.issuedAt!+COURIER_TTL)throw Error('invalid_prekey_lifetime');}
-  const pair = await suite.kem.generateKeyPair();
+  const pair = await generateProfilePrekey(prekeyVersionFor(peer));
   return { id: keyId(), peer, expiresAt:options?.retainUntil??expiresAt,
-    ...(options?{publishUntil:expiresAt,...(options.directory?{directory:options.directory,issuedAt:options.issuedAt}: {})}:{}),publicKey: hex(new Uint8Array(await suite.kem.serializePublicKey(pair.publicKey))),
-    privateKey: base64(await suite.kem.serializePrivateKey(pair.privateKey)) };
+    ...(options?{publishUntil:expiresAt,...(options.directory?{directory:options.directory,issuedAt:options.issuedAt}: {})}:{}),publicKey: pair.publicKey,
+    privateKey: (() => { try { return base64(pair.privateKey); } finally { pair.privateKey.fill(0); } })() };
 }
 const contextBytes = (b: CourierPacket['body']) => courierBytes('encryption', [b.from, b.to, b.id, b.keyId, b.timestamp, b.expiresAt]);
 export async function createCourierJob(identity: IdentityProvider, from: string, courier: string, bundle: CourierBundle,
@@ -99,7 +99,9 @@ async function sealCourierJob(identity:IdentityProvider,from:string,courier:stri
   const body = { protocol: COURIER_PROTOCOL, from, to, id, keyId: key.id, timestamp,expiresAt,enc: '', cipher: '' };
   const aad = contextBytes(body);
   try {
-    const context = await suite.createSenderContext({ recipientPublicKey: await suite.kem.deserializePublicKey(raw(key.publicKey)), info: aad });
+    requirePrekeyProfile(from,key.publicKey); requirePrekeyProfile(to,key.publicKey);
+    const prekey = await publicPrekey(key.publicKey);
+    const context = await prekey.suite.createSenderContext({ recipientPublicKey: prekey.key, info: aad });
     body.enc = base64(context.enc); body.cipher = base64(await context.seal(plain, aad));
     const packet = base64(new TextEncoder().encode(JSON.stringify(await signCourier('message', body, identity))));
     return validateCourierJob(await signCourier('job', { protocol: COURIER_PROTOCOL, from, to: body.to, courier, id, expiresAt: body.expiresAt, packet,
@@ -118,12 +120,13 @@ export async function openCourier(job: CourierJob, hop: CourierHop, key: Courier
   const b = packet.body;
   if (!b || b.protocol !== COURIER_PROTOCOL || b.from !== key.peer || b.to !== recipient || b.id !== job.body.id || b.keyId !== key.id ||
       b.expiresAt !== job.body.expiresAt || !Number.isSafeInteger(b.timestamp) || b.timestamp < 0 || b.timestamp > Date.now() + 300000 ||
-      typeof b.enc !== 'string' || b.enc.length > 256 || typeof b.cipher !== 'string' || b.cipher.length > COURIER_MAX_PACKET) throw new Error('invalid_courier_packet');
+      typeof b.enc !== 'string' || b.enc.length > 2048 || typeof b.cipher !== 'string' || b.cipher.length > COURIER_MAX_PACKET) throw new Error('invalid_courier_packet');
   await verifyCourier(packet, 'message', b.from);
   const secret = unbase64(key.privateKey);
   try {
-    const recipientKey=await importP256Private(secret,key.publicKey);
-    const context = await suite.createRecipientContext({ recipientKey, enc: unbase64(b.enc), info: contextBytes(b) })
+    requirePrekeyProfile(recipient,key.publicKey); requirePrekeyProfile(b.from,key.publicKey);
+    const prekey=await privatePrekey(secret,key.publicKey);
+    const context = await prekey.suite.createRecipientContext({ recipientKey: prekey.key, enc: unbase64(b.enc), info: contextBytes(b) })
       .catch(()=>{throw Error('courier_key_agreement_failed');});
     const plain = new Uint8Array(await context.open(unbase64(b.cipher), contextBytes(b))
       .catch(()=>{throw Error('courier_decryption_failed');}));

@@ -1,5 +1,5 @@
-// Experimental v2 boundary. Do not feed these packages to the v1 controller:
-// its packet budgets and durable state migration are separate acceptance gates.
+// v2-only MLS context, selected explicitly by the account and group version.
+// The v1 controller delegates PQ operations to mls-v2, with bounded fragments.
 import {
   bytesToBase64, base64ToBytes, generateKeyPackageWithKey, generateSignatureKeyPair,
   getCiphersuiteImpl, type AuthenticationService, type Credential, type MlsContext,

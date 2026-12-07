@@ -1,6 +1,7 @@
 <script lang="ts">
   import { tr as i18n } from '$lib/i18n/language';
   import { onMount } from 'svelte';
+  import { identityVersionFromMetadata } from '$lib/identity/metadata';
   import { loadVault } from '$lib/vault/vault';
   import { accountFromMnemonic } from '$lib/application/account';
   import { openBrowserProfileBundle } from './browser';
@@ -68,7 +69,7 @@
       const vault = await readVault(entered); seed = vault?.mnemonic;
       if (!current()) return;
       if (!seed) { error = 'Неверный пароль аккаунта.'; return; }
-      account = await accountFromMnemonic(new TextDecoder().decode(seed));
+      account = await accountFromMnemonic(new TextDecoder().decode(seed), identityVersionFromMetadata(vault?.metadata));
       if (!current()) return;
       if (account.accountId !== scope) throw new Error('profile_backup_owner_mismatch');
       opened = await openBrowserProfileBundle({ root: account.identitySeed, scope, trusted, factory, isCurrent: current });

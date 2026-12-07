@@ -1,7 +1,7 @@
 {
   "name": "mesh-autonomy",
   "private": true,
-  "version": "0.5.46",
+  "version": "0.6.0",
   "license": "MIT",
   "type": "module",
   "engines": {
@@ -23,7 +23,7 @@
     "build:report": "node scripts/build-size-report.mjs",
     "test:scale": "node scripts/run-scale-check.mjs",
     "local:pwa": "npm run build && vite preview --host 127.0.0.1 --port 5173 --strictPort",
-    "test": "vitest run src server && npm run test:nodes",
+    "test": "vitest run src server --maxWorkers=4 && npm run test:nodes",
     "test:nodes": "npm --prefix nodes test",
     "node:export": "node scripts/export-node-project.mjs",
     "test:pwa": "npm run build && node scripts/test-pwa-shell.mjs",

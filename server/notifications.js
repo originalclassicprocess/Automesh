@@ -6,6 +6,8 @@ import { join } from 'node:path';
 import webpush from 'web-push';
 import { request as httpsRequest } from 'node:https';
 import { accountIdFromPublicKey } from '../src/lib/addressing/account-id.js';
+import { validIdentityBase64 } from '../nodes/packages/protocol/src/identity-profile.js';
+import { verifyIdentitySignature } from '../nodes/packages/protocol/src/identity-signature.js';
 
 export const NOTIFICATION_PROTOCOL = 'automesh-notifications-v1';
 const HOUR = 3600000, DAY = 24 * HOUR;
@@ -118,12 +120,11 @@ export function createNotifications({ origin, directory, now = Date.now, send = 
   async function authenticate(input, action) {
     if (!exact(input, ['account','device','at','nonce','body','publicKey','signature']) || !token(input.device) || !token(input.nonce) ||
       !Number.isSafeInteger(input.at) || Math.abs(input.at - now()) > 120000 || typeof input.account !== 'string' ||
-      typeof input.publicKey !== 'string' || input.publicKey.length !== 87 || typeof input.signature !== 'string' || input.signature.length !== 86) throw Error('notifications_auth');
+      !validIdentityBase64(input.publicKey,input.signature,true)) throw Error('notifications_auth');
     budget(`auth:${hash(input.publicKey)}`, 120);
     const pub = Buffer.from(input.publicKey, 'base64url');
     if (await accountIdFromPublicKey(pub, webcrypto.subtle) !== input.account) throw Error('notifications_auth');
-    const key = await webcrypto.subtle.importKey('raw', pub, { name:'ECDSA',namedCurve:'P-256' }, false, ['verify']);
-    if (!await webcrypto.subtle.verify({ name:'ECDSA',hash:'SHA-256' },key,Buffer.from(input.signature,'base64url'),notificationProof(provider, action, input))) throw Error('notifications_auth');
+    if (!await verifyIdentitySignature(new Uint8Array(pub),notificationProof(provider, action, input),new Uint8Array(Buffer.from(input.signature,'base64url')),webcrypto.subtle)) throw Error('notifications_auth');
     if (db.prepare('SELECT count(*) n FROM replay').get().n >= 50000) throw Error('notifications_capacity');
     try { db.prepare('INSERT INTO replay VALUES(?,?)').run(hash(`${input.account}:${input.nonce}`), now() + 240000); }
     catch { throw Error('notifications_replay'); }
