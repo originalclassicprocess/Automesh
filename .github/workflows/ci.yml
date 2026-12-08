@@ -57,7 +57,7 @@ jobs:
           retention-days: 14
 
   audio-webkit:
-    runs-on: macos-15
+    runs-on: macos-15-intel
     timeout-minutes: 12
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
@@ -84,7 +84,7 @@ jobs:
           retention-days: 7
 
   post-quantum-browsers:
-    runs-on: macos-15
+    runs-on: macos-15-intel
     timeout-minutes: 12
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
