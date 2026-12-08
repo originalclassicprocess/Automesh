@@ -7,8 +7,10 @@ import { isValidAccountId } from '$lib/addressing/bech32m.js';
 import {COURIER_PREKEY_PATHS} from './courier-prekeys.js';
 import {RECIPIENT_INBOX_PATHS} from './recipient-inbox.js';
 import {GROUP_QUEUE_PATHS} from './group-queue-protocol';
+import {validateNodeKeyTransition} from '../../../nodes/packages/protocol/src/node-key-transition.js';
 
 export type NodeInfo = { protocol: string; nodeId: string; role?: 'home' | 'server'; adminPanel?: boolean; capabilities: string[]; paired: boolean; chatOfflineDelivery: boolean; multiMailbox?: boolean;
+  identityVersion?:1|2;identityUpgradePending?:boolean;identityTransition?:ReturnType<typeof validateNodeKeyTransition>;
   deviceDirectory?: { protocol: string; publicKey: string };
   courierProtocol?: string; courierAddress?: string; courierEnabled?: boolean; signalingEnabled?: boolean;
   courierLanEnabled?: boolean; courierInternetEnabled?: boolean; deliveryScopes?: boolean;
@@ -32,7 +34,7 @@ const publicErrors = new Set(['invalid_group_state','group_state_conflict','grou
   'invalid_attachment','invalid_attachment_part','attachment_conflict','attachment_incomplete','attachment_denied','attachment_digest_mismatch',
   'invalid_courier_receipt','invalid_challenge','too_many_challenges','invalid_sender','sender_limit','member_limit','body_limit','rate_limit',
   'prekey_denied','prekey_capacity','prekeys_unavailable','invalid_prekey','invalid_prekey_lifetime','invalid_prekey_source','invalid_prekey_request','prekey_conflict',
-  'node_unavailable','invalid_host','origin_denied','not_found','json_required','invalid_request','invalid_json']);
+  'node_key_upgrade_pending','node_unavailable','invalid_host','origin_denied','not_found','json_required','invalid_request','invalid_json']);
 export function nodeResponseError(value: unknown): string {
   // Remote errors are untrusted. Never echo response bodies, URLs, IDs or
   // arbitrary text into interface/diagnostic exceptions.
@@ -53,6 +55,9 @@ export function normalizeNodeInfo(raw: unknown): NodeInfo {
       value.capabilities.some(item=>typeof item!=='string' || !/^[a-z][a-z0-9-]{0,63}$/.test(item)) ||
       !value.capabilities.includes('opaque-mailbox') || typeof value.paired !== 'boolean') throw new Error('node_protocol_invalid');
   const result: NodeInfo = {protocol:NODE_PROTOCOL,nodeId:value.nodeId,capabilities:[...new Set(value.capabilities as string[])],paired:value.paired,chatOfflineDelivery:false};
+  if(value.identityVersion!==undefined){if(value.identityVersion!==1&&value.identityVersion!==2)throw Error('node_protocol_invalid');result.identityVersion=value.identityVersion;}
+  if(value.identityUpgradePending!==undefined){if(typeof value.identityUpgradePending!=='boolean'||value.identityVersion!==1&&value.identityUpgradePending)throw Error('node_protocol_invalid');result.identityUpgradePending=value.identityUpgradePending;}
+  if(value.identityTransition!==undefined)result.identityTransition=validateNodeKeyTransition(value.identityTransition);
   if (value.deviceDirectory !== undefined) {
     const directory = value.deviceDirectory as Record<string, unknown>;
     if (!directory || directory.protocol !== 'automesh-device-directory-v2' || typeof directory.publicKey !== 'string' || !isIdentityPublicKeyHex(directory.publicKey)) throw new Error('node_protocol_invalid');

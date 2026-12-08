@@ -23,6 +23,7 @@ try {
       await context.routeWebSocket('**/*', socket => socket.close());
       await context.route('**/*', route => new URL(route.request().url()).origin === origin ? route.continue() : route.abort());
       const page = await context.newPage();
+      const pageErrors=[];page.on('pageerror',error=>pageErrors.push(error.message));
       await page.goto(origin);
       const measured = await page.evaluate(async () => {
         const start = performance.now();
@@ -42,6 +43,18 @@ try {
         const signature = await a.sign(data); check(await a.verify(data, signature), 'browser signature');
         signature[signature.length - 1] ^= 1; check(!await a.verify(data, signature), 'reject damaged signature');
         const generatedMs = performance.now() - start;
+        const {WebCryptoIdentity}=await import('/src/lib/identity/webcrypto.ts');
+        const {NODE_KEY_TRANSITION,nodeKeyTransitionBytes,verifyNodeKeyTransition}=await import('/nodes/packages/protocol/src/node-key-transition.js');
+        const legacy=new WebCryptoIdentity();await legacy.create();
+        try{
+          const hex=bytes=>Array.from(bytes,b=>b.toString(16).padStart(2,'0')).join('');
+          const proof={protocol:NODE_KEY_TRANSITION,nodeId:'a'.repeat(32),oldPublicKey:hex(await legacy.getPublicKeyBytes()),newPublicKey:hex(await a.getPublicKeyBytes()),createdAt:Date.now(),oldSignature:'',newSignature:''};
+          const bytes=nodeKeyTransitionBytes(proof);proof.oldSignature=hex(await legacy.sign(bytes));proof.newSignature=hex(await a.sign(bytes));
+          const oldAddress=await accountIdFromPublicKey(await legacy.getPublicKeyBytes());
+          check((await verifyNodeKeyTransition(proof,{nodeId:proof.nodeId,oldAddress})).address===ids[0],'browser node key continuity');
+          let rejected=false;try{await verifyNodeKeyTransition({...proof,nodeId:'b'.repeat(32)},{nodeId:proof.nodeId,oldAddress});}catch{rejected=true;}
+          check(rejected,'browser rejects another installation');
+        }finally{legacy.dispose();}
         const peers = new Map(), queue = [], ready = new Set();
         for (const [i, id] of ids.entries()) peers.set(id, new SecureSessions(id,
           async (to, frame) => { queue.push([id, to, frame]); }, () => ready.add(id), { version: 2 }));
@@ -69,7 +82,15 @@ try {
           return { signatureBytes: signature.length, generatedMs: Math.round(generatedMs), totalMs: Math.round(performance.now() - start), welcomeCharacters: established.welcome.length };
         } finally { peers.forEach(peer => peer.close()); a.dispose(); b.dispose(); }
       });
-      assert.equal(measured.signatureBytes, 3378); results.push({ engine: engine.name(), status: 'passed', ...measured });
+      assert.equal(measured.signatureBytes, 3378);
+      await page.evaluate(async()=>{const{mountProtectionBrowserCheck}=await import('/src/lib/identity/protection-browser-check.ts');globalThis.__closeProtectionCheck=await mountProtectionBrowserCheck();});
+      for(const width of[320,390,1100]){
+        await page.setViewportSize({width,height:844});
+        const layout=await page.evaluate(()=>{const root=document.getElementById('automesh-protection-browser-check');return {count:root.querySelectorAll('details').length,overflow:root.scrollWidth>root.clientWidth||[...root.querySelectorAll('details')].some(d=>d.scrollWidth>d.clientWidth)};});
+        assert.equal(layout.count,3);assert.equal(layout.overflow,false,`protection profile overflow at ${width}`);
+      }
+      await page.evaluate(()=>globalThis.__closeProtectionCheck());assert.deepEqual(pageErrors,[]);
+      results.push({ engine: engine.name(), status: 'passed',nodeKeyContinuity:true,protectionWidths:[320,390,1100], ...measured });
     } finally { await browser.close(); }
   }
   console.log(JSON.stringify({ postQuantumBrowser: results }));

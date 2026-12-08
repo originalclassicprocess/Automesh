@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.6.1 — node key continuity and visible protection (2026-12-08)
+
+Verified node V1-to-V2 transitions, durable pin adoption, receipt reconciliation
+and re-signing of pending routing wrappers without changing encrypted content.
+Device directory continuity and expiring recipient grants survive a key change.
+Account, group, node and active direct-session protection labels. Requires node
+0.5.1; see docs/RELEASE_0_6_1.md for compatibility and validation boundaries.
+
 ## 0.6.0 — versioned hybrid post-quantum messaging (2026-12-07)
 
 New identity v2 accounts, direct sessions, offline HPKE, production MLS groups,

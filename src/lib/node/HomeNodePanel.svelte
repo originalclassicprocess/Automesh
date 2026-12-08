@@ -15,6 +15,7 @@
   import { FILE_POLICY_BYTES } from './attachment-protocol.js';
   import NodeDownloads from './NodeDownloads.svelte';
   import NodeQuotaDetails from './NodeQuotaDetails.svelte';
+  import ProtectionProfile from '$lib/identity/ProtectionProfile.svelte';
   let { address, signer, addSignaling, trusted, offlineNode, offlineEnabled, offlineError, pendingCount, configureOffline, courierState, courierError, configureCourier,
     mode, courierStatus, waitingCount, receivingReady, receiveKeys, internetEnabled = true, setupOnly = false, legacyOnly = false }:
     { address: string; signer: () => IdentityProvider | null; addSignaling: (url: string) => Promise<void>;
@@ -101,7 +102,7 @@
   <details><summary>{$i18n.text("Квота и очередь ноды")}</summary><p>{$i18n("m_7f49d96bf53c", {v0: (courierStatus.queue?.messages??$i18n.text("не проверено"))})}</p><NodeQuotaDetails snapshot={courierStatus.queue} connected={courierStatus.connection==='connected'} /></details>
   <div class="node-help"><span>{$i18n.text("Запас ключей")} <HelpInfo label={$i18n.text("Справка: ключи отложенной доставки")} text={$i18n.text("Одно сообщение использует один одноразовый ключ. Клиент получает новый запас через ноду собеседника, если тот его опубликовал; прямое соединение также пополняет ключи. Пока ключей нет, сообщение ждёт в приложении. Нода не получает закрытые ключи.")} /></span>
   <span>{$i18n.text("Получение")} <HelpInfo label={$i18n.text("Справка: получение с ноды отправителя")} text={$i18n("m_5a6bc55d577b", {v0: (FILE_POLICY_BYTES / (1024 * 1024))})} /></span></div>
-  {#if courierState.node}<p><code>{courierState.node.url}</code>
+  {#if courierState.node}<ProtectionProfile address={courierState.node.address} kind="node" pending={courierStatus.identityUpgradePending}/><p><code>{courierState.node.url}</code>
     <button disabled={busy} onclick={() => { url = courierState.node!.url; void work(inspect); }}>{$i18n.text("Проверить ноду")}</button>
     {#if courierState.enabled}<button disabled={busy} onclick={() => work(async () => configureCourier(courierState.node!, false))}>{$i18n.text("Отключить новую отправку через ноду")}</button>{/if}</p>{/if}
   {#if courierState.node}<p class="node-help">{$i18n.text("Отключение отправки")} <HelpInfo label={$i18n.text("Справка: отключение отправки через ноду")} text={$i18n.text("Отключение действует на новые отправки. Уже сохранённые конверты остаются на ноде до получения, вашей отмены или истечения срока. Ключи ожидающих конвертов хранятся на этом устройстве; восстановление только по сиду их не вернёт.")} /></p>{/if}
@@ -135,6 +136,7 @@
   {#if scanner}<NodeScanner label={$i18n.text("QR привязки или LAN-сигналинга своей ноды")} onResult={acceptPairQr} onClose={() => { scanner = false; }} />{/if}
   <button type="button" disabled={busy || !url.trim()} onclick={() => work(inspect)}>{$i18n.text("Проверить узел")}</button>
   {#if info}
+    {#if info.courierAddress}<ProtectionProfile address={info.courierAddress} kind="node" pending={info.identityUpgradePending}/>{/if}
     <p><small>{$i18n.text("ID узла:")} <code>{info.nodeId}</code>{$i18n.text(". Сверьте с окном узла на ПК.")}</small></p>
     {#if info.adminPanel}<a href={homeNodeUrl(url)} target="_blank" rel="noopener noreferrer">{$i18n.text("Открыть панель управления нодой")}</a>{/if}
     {#if mode === 'outgoing' && info.courierProtocol === 'automesh-courier-v1' && isValidAccountId(info.courierAddress)}

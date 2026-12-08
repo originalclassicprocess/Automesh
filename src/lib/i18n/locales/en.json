@@ -3585,5 +3585,22 @@
   "m_a4aa1ae5bb6b": "v1 — previous test account",
   "m_65f0d25f901f": "A phrase alone does not include the account version. Selecting a different version produces a different address. An encrypted backup specifies the version automatically.",
   "m_d7f8d2f92c96": "The new account’s radio contact includes a large signature. Send its card in a chat or copy its text; it cannot fit in a single QR code.",
-  "m_d939e01f25b4": "LoRa uses separate classical encryption. Post-quantum protection applies to IP delivery."
+  "m_d939e01f25b4": "LoRa uses separate classical encryption. Post-quantum protection applies to IP delivery.",
+  "m_ee06e397b1c4": "Group protection",
+  "m_427b8b0dee57": "Node key",
+  "m_69ef044f93e8": "Account keys",
+  "m_e1a8470cc5c8": "V2 · hybrid PQ protection",
+  "m_6bc236ae7df8": "V1 · classical protection",
+  "m_b709cc9f3400": "Signatures: P-256 + ML-DSA-65. Both signatures must verify.",
+  "m_b65c607488e0": "Group messages and files: MLS with X-Wing and AES-256.",
+  "m_12eac903db31": "Legacy P-256 key. Updating the app alone does not change the account version.",
+  "m_05761b18fb6c": "The node will upgrade its key after the previous queue finishes. Queued messages and files are preserved.",
+  "m_d89891808820": "The node key version describes its signatures. Conversation content is protected separately with participant keys.",
+  "m_ef5f9f6b803d": "The key version does not mean the whole device is PQ protected. LoRa and live calls use separate protection.",
+  "m_7f91c3a44180": "Current direct session: X-Wing + AES-256, hybrid PQ protection.",
+  "m_0dc0b1372791": "The current direct session uses the classical V1 profile.",
+  "m_60e548fab831": "Legacy P-256 key. The node is waiting for a safe key upgrade.",
+  "m_3660a9e87ca3": "The node is upgrading its key",
+  "m_72edca6c2d4d": "The previous queue is still being delivered. New sends are saved in the app and will continue after the key upgrade.",
+  "m_bd5d646d211a": "The new node key confirmation failed verification. The previous binding was not replaced; check the node in Connection and nodes."
 }

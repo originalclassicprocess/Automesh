@@ -1,4 +1,13 @@
 import type { DirectoryAuthority } from './membership';
+import {verifyNodeKeyTransition} from '../node/key-upgrade';
+export async function acceptDeviceAuthorityTransition(saved:DirectoryAuthority|null,current:DirectoryAuthority,transition:unknown){
+  if(saved&&saved.publicKey!==current.publicKey){
+    if(saved.url!==current.url||saved.nodeId!==current.nodeId)throw Error('device_directory_migration_required');
+    await verifyNodeKeyTransition(transition,{nodeId:saved.nodeId,oldPublicKey:saved.publicKey,newPublicKey:current.publicKey});
+    return;
+  }
+  requireDeviceAuthority(saved,current);
+}
 export function deviceNodeCandidate(pinned: DirectoryAuthority | null, courier: { url: string; nodeId: string } | null,
   incoming: { url: string; nodeId: string } | null) {
   // Existing bindings remain usable even when the old outgoing-reserve switch
@@ -14,6 +23,7 @@ export function requireDeviceAuthority(saved: DirectoryAuthority | null, current
 }
 
 const failures: Record<string, string> = {
+  node_key_transition_invalid:'Подтверждение нового ключа ноды не прошло проверку. Прежняя привязка не заменена; проверьте ноду в «Связь и ноды».',
   invalid_core_object: 'Не прошла проверка подписанного объекта: формат или время. Проверьте автоматические дату и время. Обычная отправка проверяется отдельно.',
   device_owner_checkpoint_invalid: 'Не прошла проверка свежего ответа владельца. Возможна разница часов. Права не сброшены.',
   device_checkpoint_invalid: 'Закреплённая нода не подтвердила свежесть списка устройств. Обычная переписка не переключается на другую ноду автоматически.',

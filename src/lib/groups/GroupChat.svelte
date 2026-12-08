@@ -3,6 +3,7 @@
   import { tr as i18n, locale } from '$lib/i18n/language';
   import CompactDialog from '$lib/application/CompactDialog.svelte';
   import Avatar from '$lib/chat/Avatar.svelte';
+  import ProtectionProfile from '$lib/identity/ProtectionProfile.svelte';
   import ChatIcon from '$lib/chat/ChatIcon.svelte';
   import ComposerEmojiToggle from '$lib/chat/ComposerEmojiToggle.svelte';
   import type {MessageDetails} from '$lib/chat/message-details';
@@ -1020,6 +1021,7 @@
 
 {#if membersOpen}
   <CompactDialog title={$i18n.text('Участники группы')} literalTitle onClose={closeMembers}>
+    <ProtectionProfile address={room.owner} kind="group"/>
     {#if confirming}
       {#if confirming === 'exclude'}
         <p>{$i18n.text('Исключить участника из группы?')} <strong>{name(target)}</strong></p>

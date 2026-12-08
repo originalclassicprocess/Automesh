@@ -51,6 +51,16 @@ export class SharedGroupOutbox {
   constructor(private port:SharedPort){}
   private current(){if(!this.port.active())throw Error('courier_stopped');}
   private async set(next:SharedQueueState){this.current();if(JSON.stringify(next)===JSON.stringify(this.port.state()))return;this.port.update(next);await this.port.persist();this.current();}
+  async reconcileKeyUpgrade(){
+    const pending=[...this.port.state().pending];if(!pending.length)return;
+    const result=await this.port.request('/outbox/group/status',{ids:pending.map(p=>p.batch.id)});this.current();
+    if(result?.protocol!==GROUP_QUEUE_PROTOCOL||!Array.isArray(result.objects)||result.objects.length>pending.length)throw Error('invalid_group_queue_status');
+    for(const object of result.objects){
+      const p=pending.find(p=>p.batch.id===object.id);
+      if(!p||!['acknowledged','expired','canceled'].includes(object.status))throw Error('node_key_transition_invalid');
+      await this.apply(p,object);
+    }
+  }
   private async prepare(post:GroupSharedPost):Promise<SharedPending> {
     const node=this.port.node();if(!node)throw Error('node_unavailable');
     await verifyCourier(post.seal,'group-object',post.seal.body.author);this.current();
