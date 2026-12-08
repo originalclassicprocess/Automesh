@@ -1,6 +1,6 @@
 import type { SignedObject } from '../core/objects';
 import type { MembershipBody } from './membership';
-import { canonicalJson } from '../core/canonical';
+import { canonicalJson as boundedCanonicalJson } from '../core/canonical';
 import type { SessionChats } from '../chat/session-chats';
 
 // Signature-verified rosters only. Empty root-only direct adverts from 0.3.4
@@ -61,3 +61,5 @@ export function deviceDeliveryExplanation(error: unknown): string {
   const code = error instanceof Error ? error.message : '';
   return explanations[code] ?? 'Доставка устройствам пока не готова. Проверьте права, выбранную ноду и связь; подтверждение доставки не получено.';
 }
+
+function canonicalJson(value: unknown) { return boundedCanonicalJson(value, 512 * 1024); }

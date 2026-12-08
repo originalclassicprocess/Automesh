@@ -248,9 +248,10 @@ export class CourierController {
     if (peer === this.port.address) return;
     if (this.port.chats().byPeer[peer]?.contact !== 'accepted') return;
     const now = Date.now(); const keys = this.port.state().keys.filter(k => k.expiresAt > now);
-    let batch = keys.filter(k => !k.retired&&!k.directory&&k.peer === peer && (k.publishUntil??k.expiresAt) > now + 3600000).slice(0, 32);
+    const target = this.port.address.length === 64 ? 8 : PREKEY_TARGET;
+    let batch = keys.filter(k => !k.retired&&!k.directory&&k.peer === peer && (k.publishUntil??k.expiresAt) > now + 3600000).slice(0, target);
     if (batch.length <= PREKEY_LOW) {
-      const needed=PREKEY_TARGET-batch.length;
+      const needed=target-batch.length;
       if (keys.length + needed > MAX_PRIVATE_COURIER_KEYS) throw new Error('courier_prekey_limit');
       const extra=[]; for(let i=0;i<needed;i++){extra.push(await generateCourierKey(peer,now+COURIER_TTL,{retainUntil:now+2*COURIER_TTL}));this.current();}
       batch=[...batch,...extra];
@@ -355,7 +356,7 @@ export class CourierController {
         // key might already have been allocated. Always create fresh additions;
         // never republish an old private key just because the node forgot it.
         const target=Number.isInteger(status.capacity)&&status.capacity>=0&&status.capacity<=PREKEY_TARGET?status.capacity:PREKEY_TARGET;
-        const count=Math.max(0,target-keep.length),extra=[];
+        const count=Math.max(0,Math.min(this.port.address.length===64?8:target,target-keep.length)),extra=[];
         if(count){
           const keys=this.port.state().keys;
           if(keys.length+count>MAX_PRIVATE_COURIER_KEYS)continue;

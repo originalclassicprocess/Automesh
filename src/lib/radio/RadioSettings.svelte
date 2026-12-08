@@ -17,7 +17,7 @@
   async function channelPreference(work:()=>Promise<void>){channelWorking=true;localError='';try{await work();pendingLimit=null;}catch(e){localError=e instanceof Error?e.message:'Не удалось сохранить настройку.';}finally{channelWorking=false;}}
   let editing=$state<number|null>(null),boardName=$state(''),deleting=$state<number|null>(null);
   $effect(()=>{const scope=`${snapshot?.node}:${selected}:${contact}`;void scope;networkText='';networkQr='';});
-  $effect(() => { const value = contact; let live = true; qr = ''; if (value) void QRCode.toDataURL(value,{width:320,margin:2}).then(url => {if(live)qr=url;}).catch(()=>{if(live)localError='Не удалось создать QR.';}); return () => {live=false;}; });
+  $effect(() => { const value = contact; let live = true; qr = ''; if (value && value.length <= 2400) void QRCode.toDataURL(value,{width:320,margin:2}).then(url => {if(live)qr=url;}).catch(()=>{if(live)localError='Не удалось создать QR.';}); return () => {live=false;}; });
   async function add() { importBusy=true; localError=''; try {await onImport(input); input='';notice='Радиоконтакт сохранён.';} catch(e){localError=e instanceof Error?e.message:'Не удалось добавить радиоконтакт.';} finally {importBusy=false;} }
   async function image(event: Event) { const element=event.currentTarget as HTMLInputElement; const file=element.files?.[0]; element.value=''; if(!file)return; try {input=await readQrImage(file);} catch {localError='Не удалось прочитать QR.';} }
   async function revealNetwork(){const channel=snapshot?.channels.find(c=>c.index===selected);if(!snapshot||!channel)return;networkText=encodeNetworkInvite(networkInvite(snapshot.profile,channel));networkQr=await QRCode.toDataURL(networkText,{width:300,margin:2});}
@@ -48,6 +48,7 @@
       <label>{$i18n.text('Приглашение другой платы')}<textarea bind:value={networkInput} maxlength="1600" placeholder="mesh-radio-network1:…"></textarea></label><button disabled={busy||!networkInput.trim()} onclick={()=>void selectNetwork()}>{$i18n.text('Найти совместимый канал')}</button>
     </details>
   {/if}
+  <p>{$i18n.text('LoRa использует отдельную классическую защиту. Постквантовая защита действует для доставки по IP.')}</p>
   <label class="check"><input type="checkbox" checked={config.automatic} disabled={!available||busy} onchange={e=>onAutomatic(e.currentTarget.checked)}/>{$i18n.text('Автоматически пробовать LoRa, когда IP-доставка недоступна')}</label>
   <section class="channel-preferences"><h4>{$i18n.text('Каналы Meshtastic')}</h4>
     <label class="check"><input type="checkbox" checked={channelsEnabled} disabled={!available||channelWorking} onchange={e=>void channelPreference(()=>onChannelsEnabled(e.currentTarget.checked))}/>{$i18n.text('Показывать и принимать каналы Meshtastic')}</label>
@@ -59,12 +60,12 @@
   <details><summary>{$i18n.text('Ограничения и порядок доставки')}</summary><p>{$i18n.text('Сначала обычное соединение, включая LAN, затем настроенная нода. Радио пробуем после ожидания, если эти пути недоступны. Принятые нодой отправки не дублируются.')}</p><p>{$i18n.text('Без квитанции приложение делает до двух автоматических повторов с паузой, затем оставляет ручной повтор. Бесконечной отправки в эфир нет.')}</p><p>{$i18n.text('Только принятые личные контакты. До 320 байт вместе с оформлением сообщения. Файлы, звонки и исчезающие сообщения по радио не передаются. До ответа платы держите приложение открытым. Зелёный статус подтверждает приём платой; сохранение в Automesh подтверждается отдельно.')}</p><p>{$i18n.text('Радиоконтакт действует 24 часа. После смены платы, радиосети или истечения срока обменяйтесь свежими контактами. Переподключение той же платы в пределах срока сохраняет ключ.')}</p><p>{$i18n.text('Параметры платы здесь только читаются. Регион, preset, частота и канал должны быть совместимы. Meshtastic может использовать PKI для адресной передачи; это не подтверждение использования PSK выбранного канала.')}</p></details>
   {#if contact}
     <p>{$i18n.text('Для LoRa обменяйтесь карточками прямо в чате: «Прикрепить → Мой радиоконтакт». Получатель нажимает «Подключить и отправить свой», ответная карточка подключается у отправителя автоматически.')}</p>
-    <details open><summary>{$i18n.text('Мой радиоконтакт')}</summary><p>{$i18n.text('Покажите собеседнику и добавьте его радиоконтакт здесь. В QR есть публичный маршрут и ключ приёма, без сида и PSK канала.')}</p>
+    <details open><summary>{$i18n.text('Мой радиоконтакт')}</summary>{#if contact.length > 2400}<p>{$i18n.text('Радиоконтакт нового аккаунта содержит большую подпись. Передайте карточку в чате или скопируйте её текст; один QR её не вмещает.')}</p>{:else}<p>{$i18n.text('Покажите собеседнику и добавьте его радиоконтакт здесь. В QR есть публичный маршрут и ключ приёма, без сида и PSK канала.')}</p>{/if}
       {#if qr}<img src={qr} alt={$i18n.text('QR радиоконтакта')} width="256" height="256"/>{/if}
       <button onclick={async()=>{try{await navigator.clipboard.writeText(contact);notice='Скопировано.';}catch{localError='Не удалось скопировать. Выделите текст радиоконтакта.';}}}>{$i18n.text('Копировать радиоконтакт')}</button>
       <details><summary>{$i18n.text('Текст радиоконтакта')}</summary><textarea readonly value={contact} aria-label={$i18n.text('Мой радиоконтакт')}></textarea></details>
     </details>
-    <label>{$i18n.text('Радиоконтакт собеседника')}<textarea bind:value={input} maxlength="2400" placeholder="mesh-radio-contact1:…"></textarea></label>
+    <label>{$i18n.text('Радиоконтакт собеседника')}<textarea bind:value={input} maxlength="20000" placeholder="mesh-radio-contact1:…"></textarea></label>
     <div class="actions"><label class="file-button">{$i18n.text('Из изображения')}<input type="file" accept="image/*" onchange={image}/></label><button disabled={importBusy||busy||!input.trim()} onclick={add}>{$i18n.text('Проверить и добавить')}</button></div>
   {/if}
   <details><summary>{$i18n.text('Сохранённые маршруты')} · {Object.keys(config.routes).length}</summary>{#each Object.keys(config.routes) as peer}<p>{name(peer)} <small>{peer}</small></p>{/each}</details>

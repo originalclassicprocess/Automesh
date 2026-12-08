@@ -2,7 +2,7 @@ import {nodeTransferUpdate} from '$lib/chat/node-transfer';
 import {nodeInteractionGroups} from '$lib/chat/node-queue-overview';
 import {messageStatus} from '$lib/chat/message-presentation';
 import {deliveryAttention} from '$lib/chat/delivery-attention';
-import {PREKEY_TARGET} from '$lib/node/courier-prekeys.js';
+
 import { afterEach, describe, it, expect, vi } from 'vitest';
 import { once } from 'node:events';
 import { mkdtemp, rm, readFile, readdir } from 'node:fs/promises';
@@ -13,7 +13,7 @@ import { createHomeNode } from './application.js';
 import { testProtector } from './test-protection.fixture.js';
 const secretProtector = testProtector();
 import { createSignalingServer } from '../signaling.js';
-import { WebCryptoIdentity } from '$lib/identity/webcrypto';
+import { PostQuantumIdentity } from '$lib/identity/post-quantum';
 import { accountIdFromPublicKey } from '$lib/addressing/account-id.js';
 import { registrationProofBytes } from '$lib/transport/registration-proof.js';
 import { CourierController, type CourierDelivery, type CourierReply } from '$lib/node/courier-controller';
@@ -31,7 +31,7 @@ import { deriveChatStoreKey, sealChatData, openSealedChatData, type LocalChatDat
 const nativeFetch = globalThis.fetch;
 let directory = ''; let node: Awaited<ReturnType<typeof createHomeNode>> | undefined;
 let relay: ReturnType<typeof createSignalingServer> | undefined; const sockets: WebSocket[] = []; const workers: CourierController[] = [];
-async function account() { const identity = new WebCryptoIdentity(); const seed = crypto.getRandomValues(new Uint8Array(32)); await identity.fromSeed(seed);
+async function account() { const identity = new PostQuantumIdentity(); const seed = crypto.getRandomValues(new Uint8Array(32)); await identity.fromSeed(seed);
   return { identity, seed, address: await accountIdFromPublicKey(await identity.getPublicKeyBytes()) }; }
 async function start(relayUrl: string, port = 0, signalingEnabled = true) {
   if (!directory) directory = await mkdtemp(join(tmpdir(), 'automesh-courier-test-'));
@@ -248,7 +248,7 @@ describe('outgoing courier with authenticated LAN upload and real internet-relay
     const ws = await register(route === 'lan' ? `ws://127.0.0.1:${endpoint.port}/signal` : relayUrl, bob), failures: unknown[] = [];
     const deliveries = attachFileReceiver(ws, b.worker, failures);
     await vi.waitFor(() => expect(b.state().incomingFiles).toHaveLength(1)); await b.worker.poll();
-    expect(b.parts.size).toBe(0); expect(node!.courier.stats().messages).toBe(1); expect(b.state().keys).toHaveLength(PREKEY_TARGET-1);
+    expect(b.parts.size).toBe(0); expect(node!.courier.stats().messages).toBe(1); expect(b.state().keys).toHaveLength(8-1);
     b.reload(); expect(restoreCourierState(b.state()).incomingFiles[0].manifest.offer.size).toBe(bytes.length);
     b.acceptFiles(true); await b.worker.poll();
     // Receipt acknowledgement precedes asynchronous disk attachment cleanup.
@@ -375,7 +375,7 @@ describe('outgoing courier with authenticated LAN upload and real internet-relay
       void b.worker.receive(m, (id, receipt) => ws.send(JSON.stringify({ type: 'courier_receipt', to: m.from, id, receipt }))).catch(e => failures.push(e)); });
     await vi.waitFor(() => expect(node!.courier.stats().messages).toBe(0), { timeout: 5000 });
     expect(failures).toEqual([]); expect(b.chats().byPeer[alice.address].messages.map(m => m.id).sort()).toEqual(ids.sort());
-    expect(b.state().acks).toHaveLength(7); expect(b.state().keys).toHaveLength(PREKEY_TARGET-7);
+    expect(b.state().acks).toHaveLength(7); expect(b.state().keys).toHaveLength(8-7);
   }, 15000);
   it('survives restart, delivers without sender or recipient node, and retains only verified receipts', async () => {
     vi.stubGlobal('fetch', (url: string, init?: RequestInit) => nativeFetch(url.replace(/^https:/, 'http:'), init));
@@ -429,7 +429,7 @@ describe('outgoing courier with authenticated LAN upload and real internet-relay
     const data: LocalChatData = { selfNickname: '', readReceiptsEnabled: true, autoLockMinutes: 5, peerReadPreferences: {}, aliases: {}, declaredNames: {}, peerPublicKeys: {},
       chats: { order: [], byPeer: {} }, courierState: b.saved() };
     const reopened = await openSealedChatData(cryptoKey, bob.address, await sealChatData(cryptoKey, bob.address, data));
-    expect(reopened.courierState?.acks).toHaveLength(1); expect(reopened.courierState?.keys).toHaveLength(PREKEY_TARGET-1);
+    expect(reopened.courierState?.acks).toHaveLength(1); expect(reopened.courierState?.keys).toHaveLength(8-1);
     // Sender can reopen later and independently verify the durable recipient receipt.
     const a2 = new CourierController({ address: alice.address, identity: alice.identity, state: a.state, update: s => Object.assign(a.state(), s),
       chats: a.chats, persist: async () => true, receive: () => {}, delivery: (peer, id, status) => {

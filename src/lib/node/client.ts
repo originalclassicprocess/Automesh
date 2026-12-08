@@ -1,3 +1,5 @@
+import { encodeNodeProofHeader } from '../../../nodes/packages/protocol/src/node-proof-header.js';
+import { isIdentityPublicKeyHex } from "../identity/profile";
 import type { IdentityProvider } from '$lib/identity/identity';
 import { isLocalHost } from '$lib/transport/client-config';
 import { nodeProofBytes, NODE_PROTOCOL } from './protocol.js';
@@ -53,7 +55,7 @@ export function normalizeNodeInfo(raw: unknown): NodeInfo {
   const result: NodeInfo = {protocol:NODE_PROTOCOL,nodeId:value.nodeId,capabilities:[...new Set(value.capabilities as string[])],paired:value.paired,chatOfflineDelivery:false};
   if (value.deviceDirectory !== undefined) {
     const directory = value.deviceDirectory as Record<string, unknown>;
-    if (!directory || directory.protocol !== 'automesh-device-directory-v2' || typeof directory.publicKey !== 'string' || !/^04[a-f0-9]{128}$/.test(directory.publicKey)) throw new Error('node_protocol_invalid');
+    if (!directory || directory.protocol !== 'automesh-device-directory-v2' || typeof directory.publicKey !== 'string' || !isIdentityPublicKeyHex(directory.publicKey)) throw new Error('node_protocol_invalid');
     result.deviceDirectory = { protocol: directory.protocol, publicKey: directory.publicKey };
   }
   for (const field of ['adminPanel','chatOfflineDelivery','multiMailbox','courierEnabled','signalingEnabled','courierLanEnabled','courierInternetEnabled','deliveryScopes'] as const) {
@@ -83,14 +85,14 @@ export function normalizeNodeInfo(raw: unknown): NodeInfo {
   }
   return result;
 }
-async function responseJson(response: Response) {
+async function responseJson(response: Response, limit = 512 * 1024) {
   if (response.redirected) throw new Error('node_redirect');
   const reader = response.body?.getReader(); if (!reader) throw new Error('node_empty_response');
   const decoder = new TextDecoder(); const parts: string[] = []; let bytes = 0;
   try {
     while (true) {
       const next = await reader.read(); if (next.done) break; bytes += next.value.length;
-      if (bytes > 512 * 1024) { await reader.cancel(); throw new Error('node_response_limit'); }
+      if (bytes > limit) { await reader.cancel(); throw new Error('node_response_limit'); }
       parts.push(decoder.decode(next.value, { stream: true }));
     }
     parts.push(decoder.decode());
@@ -121,8 +123,7 @@ export async function signedNodeRequest(url: string, nodeId: string, identity: I
   if (signal.aborted) throw new Error('node_cancelled');
   const signature = hex(await identity.sign(nodeProofBytes(nodeId, address, proofChallenge.challenge, 'POST', path, digest)));
   if (signal.aborted) throw new Error('node_cancelled');
-  const proof = btoa(JSON.stringify({ address, publicKey, signature, challenge: proofChallenge.challenge }))
-    .replaceAll('+', '-').replaceAll('/', '_').replace(/=+$/, '');
+  const proof = encodeNodeProofHeader({ address, publicKey, signature, challenge: proofChallenge.challenge });
   return responseJson(await fetch(`${base}${path}`, { method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Automesh-Proof': proof },
-    body, signal, credentials: 'omit', redirect: 'error', cache: 'no-store' }));
+    body, signal, credentials: 'omit', redirect: 'error', cache: 'no-store' }), path.startsWith('/group-state/') ? 3*1024*1024+1024 : path.startsWith('/devices/') ? 1024*1024 : 512*1024);
 }

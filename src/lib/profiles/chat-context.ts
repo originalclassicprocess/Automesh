@@ -1,6 +1,7 @@
 import { profileRegistrySnapshot, visibleInboxSources, type ProfileEntry, type ProfileRegistry } from '../core/profiles';
 import { deriveProfileSeed } from './keys';
-import { WebCryptoIdentity } from '../identity/webcrypto';
+import { createVersionedIdentity, type ManagedIdentity } from '../identity/versioned';
+import { decodeAccountAddress } from '../addressing/bech32m.js';
 import { accountIdFromPublicKey } from '../addressing/account-id.js';
 import { deriveChatStoreKey, loadLocalChatData, snapshotLocalChatData, type LocalChatData } from '../chat/local-store';
 import type { ChatEntry, SavedChats } from '../chat/session-chats';
@@ -8,7 +9,7 @@ import { isValidAccountId } from '../addressing/bech32m.js';
 import { deriveOwnerDeviceKey } from '../devices/owner-browser';
 
 export type ProfileChatContext = {
-  profile: ProfileEntry | null; accountId: string; provider: WebCryptoIdentity;
+  profile: ProfileEntry | null; accountId: string; provider: ManagedIdentity;
   key: CryptoKey; deviceKey?: CryptoKey; data: LocalChatData | undefined; network: boolean; close(): void;
 };
 type HistoryReader = (key: CryptoKey, accountId: string) => Promise<LocalChatData | null | undefined>;
@@ -19,12 +20,13 @@ export async function prepareProfileChatContext(options: {
   root: Uint8Array; owner: string; registry: ProfileRegistry | null; profileId?: string;
   read?: HistoryReader; guard(): void;
 }): Promise<ProfileChatContext> {
-  const root = new Uint8Array(options.root), provider = new WebCryptoIdentity();
+  const version = decodeAccountAddress(options.owner)?.version ?? 1;
+  const root = new Uint8Array(options.root), provider = await createVersionedIdentity(version);
   let child: Uint8Array | undefined;
   try {
     if (root.length !== 32) throw new Error('invalid_profile_root');
     options.guard();
-    const owner = new WebCryptoIdentity();
+    const owner = await createVersionedIdentity(version);
     try {
       await owner.fromSeed(root); options.guard();
       if (await accountIdFromPublicKey(await owner.getPublicKeyBytes()) !== options.owner) throw new Error('profile_owner_mismatch');
@@ -34,7 +36,7 @@ export async function prepareProfileChatContext(options: {
       ? registry?.profiles.find(p => p.id === options.profileId)
       : registry?.profiles.find(p => p.index === null);
     if (options.profileId && !profile || profile?.archived) throw new Error('profile_identity_unavailable');
-    child = profile && profile.index !== null ? await deriveProfileSeed(root, profile.index, crypto.subtle) : new Uint8Array(root);
+    child = profile && profile.index !== null ? await deriveProfileSeed(root, profile.index, crypto.subtle, version) : new Uint8Array(root);
     options.guard(); await provider.fromSeed(child); options.guard();
     const accountId = await accountIdFromPublicKey(await provider.getPublicKeyBytes()); options.guard();
     if (accountId !== (profile?.accountId ?? options.owner)) throw new Error('profile_address_mismatch');
@@ -80,7 +82,8 @@ export async function readProfileInbox(options: {
       (!Number.isSafeInteger(focus.before) || focus.before < 0))) throw new Error('invalid_inbox_page');
   const result: ProfileInboxSource[] = [];
   let totalChats = 0;
-  const root = new Uint8Array(options.root), owner = new WebCryptoIdentity();
+  const version = decodeAccountAddress(options.owner)?.version ?? 1;
+  const root = new Uint8Array(options.root), owner = await createVersionedIdentity(version);
   try {
     await owner.fromSeed(root); options.guard();
     if (await accountIdFromPublicKey(await owner.getPublicKeyBytes()) !== options.owner) throw new Error('profile_owner_mismatch');
@@ -91,7 +94,7 @@ export async function readProfileInbox(options: {
     const profile = registry.profiles.find(p => p.id === id)!;
     let seed: Uint8Array | undefined;
     try {
-      seed = profile.index === null ? new Uint8Array(root) : await deriveProfileSeed(root,profile.index,crypto.subtle);
+      seed = profile.index === null ? new Uint8Array(root) : await deriveProfileSeed(root,profile.index,crypto.subtle,version);
       // The history key is bound to BOTH the private derivation and the address.
       // No additional signing identities or copy of the full archive is retained.
       const key = await deriveChatStoreKey(seed,profile.accountId); seed.fill(0); options.guard();

@@ -1,6 +1,7 @@
+import { isIdentityPublicKeyHex, isIdentitySignatureHex, isKemPublicKeyHex } from "../identity/profile";
+import { generateProfilePrekey, publicPrekey, privatePrekey, prekeyVersionFor, requirePrekeyProfile } from '../crypto/prekey-profile';
 // Offline HPKE is deliberately separate from the live MAE session protocol.
 // Each recipient key is allocated to ONE sender and ONE envelope. No fallback.
-import { Aes256Gcm, CipherSuite, DhkemP256HkdfSha256, HkdfSha256 } from '@hpke/core';
 import {validateKeyLifetime} from './courier-prekeys.js';
 import {importP256Private} from './p256-private';
 import type { IdentityProvider } from '$lib/identity/identity';
@@ -10,7 +11,6 @@ import { homeNodeUrl } from './client';
 import { MAX_MAIL_TTL_MS, MAX_ENVELOPE_BYTES } from './protocol.js';
 import { MESSAGE_ID, decodeChatContent } from '$lib/chat/message-details';
 
-const suite = new CipherSuite({ kem: new DhkemP256HkdfSha256(), kdf: new HkdfSha256(), aead: new Aes256Gcm() });
 const encoder = new TextEncoder();
 const bytes = (value: unknown) => encoder.encode(JSON.stringify(value));
 const hex = (value: Uint8Array) => [...value].map(x => x.toString(16).padStart(2, '0')).join('');
@@ -39,7 +39,7 @@ export async function signObject<T>(body: T, purpose: string, identity: Identity
   return { body, publicKey: hex(await identity.getPublicKeyBytes()), signature: hex(await identity.sign(bytes(['automesh-offline-v1', purpose, body]))) };
 }
 export async function verifyObject<T>(value: Signed<T>, purpose: string, from: string): Promise<void> {
-  if (!value || !/^04[0-9a-f]{128}$/.test(value.publicKey) || !/^[0-9a-f]{128}$/.test(value.signature) ||
+  if (!value || !isIdentityPublicKeyHex(value.publicKey) || !isIdentitySignatureHex(value.signature) ||
       await accountIdFromPublicKey(fromHex(value.publicKey)) !== from ||
       !await verify(bytes(['automesh-offline-v1', purpose, value.body]), fromHex(value.signature), await importPublicKey(fromHex(value.publicKey))))
     throw new Error('invalid_offline_signature');
@@ -51,15 +51,14 @@ export function validateBundle(value: Bundle, from: string, to: string, now = Da
       homeNodeUrl(body.node.url) !== body.node.url || !/^[a-f0-9]{32}$/.test(body.node.nodeId) ||
       !Number.isSafeInteger(body.expiresAt) || body.expiresAt <= now || body.expiresAt > now + MAX_MAIL_TTL_MS ||
       !Array.isArray(body.keys) || body.keys.length > 32 || new Set(body.keys.map(k => k.id)).size !== body.keys.length ||
-      body.keys.some(k => !/^[a-f0-9]{32}$/.test(k.id) || !/^04[0-9a-f]{128}$/.test(k.publicKey))) throw new Error('invalid_prekey_bundle');
+      body.keys.some(k => !/^[a-f0-9]{32}$/.test(k.id) || !isKemPublicKeyHex(k.publicKey))) throw new Error('invalid_prekey_bundle');
   return value;
 }
 export async function generatePrekey(peer: string, nodeId: string, expiresAt: number,retainUntil?:number): Promise<PrivatePrekey> {
   if(retainUntil!==undefined)validateKeyLifetime(expiresAt,retainUntil);
-  const pair = await suite.kem.generateKeyPair();
+  const pair = await generateProfilePrekey(prekeyVersionFor(peer));
   return { id: keyId(), peer, nodeId, expiresAt:retainUntil??expiresAt,...(retainUntil===undefined?{}:{publishUntil:expiresAt}),
-    publicKey: hex(new Uint8Array(await suite.kem.serializePublicKey(pair.publicKey))),
-    privateKey: base64(await suite.kem.serializePrivateKey(pair.privateKey)) };
+    publicKey: pair.publicKey, privateKey: (() => { try { return base64(pair.privateKey); } finally { pair.privateKey.fill(0); } })() };
 }
 const metadata = (body: Omit<MailBody, 'enc' | 'cipher'>) => bytes(['automesh-offline-v1', 'message',
   body.from, body.to, body.nodeId, body.keyId, body.id, body.timestamp, body.expiresAt]);
@@ -70,7 +69,9 @@ export async function sealOffline(identity: IdentityProvider, from: string, bund
   const body = { version: 1 as const, from, to: bundle.body.from, nodeId: bundle.body.node.nodeId, keyId: key.id,
     id, timestamp, expiresAt: Math.min(bundle.body.retainUntil??bundle.body.expiresAt, Date.now() + MAX_MAIL_TTL_MS) };
   const aad = metadata(body);
-  const context = await suite.createSenderContext({ recipientPublicKey: await suite.kem.deserializePublicKey(fromHex(key.publicKey)), info: aad });
+  requirePrekeyProfile(from,key.publicKey); requirePrekeyProfile(bundle.body.from,key.publicKey);
+  const prekey=await publicPrekey(key.publicKey);
+  const context = await prekey.suite.createSenderContext({ recipientPublicKey: prekey.key, info: aad });
   const plain = encoder.encode(content);
   try {
     const packet = await signObject({ ...body, enc: base64(context.enc), cipher: base64(await context.seal(plain, aad)) }, 'message', identity);
@@ -89,8 +90,9 @@ export async function openOffline(value: string, key: PrivatePrekey, recipient: 
   await verifyObject(packet, 'message', body.from);
   const aad = metadata(body); const secret = unbase64(key.privateKey);
   try {
-    const recipientKey=await importP256Private(secret,key.publicKey);
-    const context = await suite.createRecipientContext({ recipientKey, enc: unbase64(body.enc), info: aad })
+    requirePrekeyProfile(recipient,key.publicKey); requirePrekeyProfile(body.from,key.publicKey);
+    const prekey=await privatePrekey(secret,key.publicKey);
+    const context = await prekey.suite.createRecipientContext({ recipientKey: prekey.key, enc: unbase64(body.enc), info: aad })
       .catch(()=>{throw Error('courier_key_agreement_failed');});
     const plain = new Uint8Array(await context.open(unbase64(body.cipher), aad)
       .catch(()=>{throw Error('courier_decryption_failed');}));
@@ -105,7 +107,7 @@ export async function receiptFor(packet: Signed<MailBody>, ciphertext: string, i
     digest: await cipherDigest(ciphertext), nodeId: body.nodeId }, 'receipt', identity));
 }
 export async function verifyReceipt(value: string, expected: ReceiptBody): Promise<void> {
-  if (value.length > 2048) throw new Error('invalid_receipt');
+  if (value.length > 16384) throw new Error('invalid_receipt');
   const receipt: Signed<ReceiptBody> = JSON.parse(value);
   if (!receipt?.body || Object.entries(expected).some(([key, value]) => receipt.body[key as keyof ReceiptBody] !== value)) throw new Error('invalid_receipt');
   await verifyObject(receipt, 'receipt', expected.from);

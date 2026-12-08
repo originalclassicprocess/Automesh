@@ -1,5 +1,6 @@
 import type { TransportMessage } from './types';
 import { isValidTransportMessage } from './envelope';
+import { PQ_SIGNATURE_BYTES } from '../identity/profile';
 
 const MAX_HEADER_BYTES = 16 * 1024;
 const MAX_PAYLOAD_BYTES = 256 * 1024;
@@ -39,7 +40,7 @@ export function decodeMessage(data: Uint8Array): TransportMessage {
   const header = JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(headerBytes));
 
   if (!header || typeof header !== 'object' || Array.isArray(header) ||
-      !Array.isArray(header.signature) || header.signature.length === 0 || header.signature.length > 128 ||
+      !Array.isArray(header.signature) || header.signature.length === 0 || (header.signature.length > 128 && header.signature.length !== PQ_SIGNATURE_BYTES) ||
       !header.signature.every((byte: unknown) => typeof byte === 'number' && Number.isInteger(byte) && byte >= 0 && byte <= 255)) {
     throw new Error('invalid_signature');
   }

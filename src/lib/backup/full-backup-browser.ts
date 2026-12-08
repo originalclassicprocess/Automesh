@@ -8,11 +8,13 @@ import { deriveChatStoreKey, snapshotLocalStorage, openSealedChatData, openSeale
 import { MAX_FULL_BACKUP_BYTES, referencedBackupFiles, disposeFullBackup, restoredChatData,
   type BackupProfile, type FullBackupContents } from './full-backup';
 import type { ProfileRegistry } from '$lib/core/profiles';
-import { WebCryptoIdentity } from '$lib/identity/webcrypto';
+import { createVersionedIdentity } from '$lib/identity/versioned';
+import { decodeAccountAddress } from '$lib/addressing/bech32m.js';
 import { accountIdFromPublicKey } from '$lib/addressing/account-id.js';
 
 async function keysFor(root: Uint8Array, owner: string, registry: ProfileRegistry | undefined, guard: () => void) {
-  const identity = new WebCryptoIdentity();
+  const version = decodeAccountAddress(owner)?.version ?? 1;
+  const identity = await createVersionedIdentity(version);
   try {
     await identity.fromSeed(root); guard();
     if (await accountIdFromPublicKey(await identity.getPublicKeyBytes()) !== owner) throw new Error('backup_wrong_account');
@@ -22,7 +24,7 @@ async function keysFor(root: Uint8Array, owner: string, registry: ProfileRegistr
   keys.set(owner, await deriveChatStoreKey(root, owner)); guard();
   for (const profile of registry?.profiles ?? []) {
     if (keys.has(profile.accountId)) continue;
-    const seed = profile.index === null ? root.slice() : await deriveProfileSeed(root, profile.index, crypto.subtle);
+    const seed = profile.index === null ? root.slice() : await deriveProfileSeed(root, profile.index, crypto.subtle, version);
     try { keys.set(profile.accountId, await deriveChatStoreKey(seed, profile.accountId)); guard(); }
     finally { seed.fill(0); }
   }
@@ -30,7 +32,7 @@ async function keysFor(root: Uint8Array, owner: string, registry: ProfileRegistr
 }
 
 export async function captureFullBackup(seed: Uint8Array, owner: string, guard: () => void, onlyAccountId?: string, plan?:BackupPlan): Promise<{ registry?: ProfileRegistry; profiles: BackupProfile[] }> {
-  const account = await accountFromMnemonic(new TextDecoder('utf-8', { fatal: true }).decode(seed));
+  const account = await accountFromMnemonic(new TextDecoder('utf-8', { fatal: true }).decode(seed), decodeAccountAddress(owner)?.version ?? 1);
   const profiles: BackupProfile[] = [];
   try {
     guard(); if (account.accountId !== owner) throw new Error('backup_wrong_account');

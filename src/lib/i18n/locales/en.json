@@ -3578,5 +3578,12 @@
   "m_b4b0ba0041c7": "Understanding backup statuses",
   "m_28b0d87d3311": "Details and selection",
   "m_6e700428697d": "Voice message",
-  "m_2c4ba2624c3a": "Voice message from"
+  "m_2c4ba2624c3a": "Voice message from",
+  "m_b817c148f5e9": "New accounts use 24 words for post-quantum protection. The phrase restores your account; the password unlocks the app on this device.",
+  "m_eab1d244daad": "Account version",
+  "m_a8f18b37bd61": "v2 — post-quantum protection, 24 words",
+  "m_a4aa1ae5bb6b": "v1 — previous test account",
+  "m_65f0d25f901f": "A phrase alone does not include the account version. Selecting a different version produces a different address. An encrypted backup specifies the version automatically.",
+  "m_d7f8d2f92c96": "The new account’s radio contact includes a large signature. Send its card in a chat or copy its text; it cannot fit in a single QR code.",
+  "m_d939e01f25b4": "LoRa uses separate classical encryption. Post-quantum protection applies to IP delivery."
 }

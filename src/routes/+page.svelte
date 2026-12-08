@@ -112,13 +112,13 @@ import { page } from '$app/state';
 import { validateMnemonic } from '@scure/bip39';
 
 import {
-  createIdentityMetadata
+  createIdentityMetadata, identityVersionFromMetadata
 } from '$lib/identity/metadata';
 
 
 import { wordlist } from '@scure/bip39/wordlists/english.js';
 
-import type { WebCryptoIdentity } from '$lib/identity/webcrypto';
+import type { ManagedIdentity } from '$lib/identity/versioned';
 import DeviceManager from '$lib/devices/DeviceManager.svelte';
 import HistorySend from '$lib/devices/HistorySend.svelte';
 import { captureDeviceHistory } from '$lib/devices/history-data';
@@ -135,6 +135,7 @@ import { webCryptoEnvironment } from '$lib/core/ports';
 import { contactHandshake } from '$lib/application/contact-handshake';
 import ConnectionDashboard from '$lib/node/ConnectionDashboard.svelte';
 import { connectionOverview } from '$lib/node/connection-overview';
+import { resolvePairingInvitation } from '$lib/devices/pairing';
 import { readDeviceLink, DEVICE_LINK_PREFIX } from '$lib/devices/links';
 import type { SignedObject } from '$lib/core/objects';
 import AccountHeader from '$lib/application/AccountHeader.svelte';
@@ -465,7 +466,7 @@ async function openGlobalResult(hit:GlobalSearchHit){
 }
 
 let authNickname = $state('');
-let registrationWordCount = $state(DEFAULT_SEED_WORD_COUNT);
+let registrationWordCount = $state<24>(24);
 
 let pin = $state('');
 let unlockPin = $state('');
@@ -1003,7 +1004,9 @@ $effect(() => {
 let tempSeed: Uint8Array | null = null;
 
 let chatStoreKey: CryptoKey | null = null;
-let identity = $state<WebCryptoIdentity | null>(null);
+let identity = $state<ManagedIdentity | null>(null);
+let authIdentityVersion = $state<1 | 2>(2);
+let restoreIdentityVersion = $state<1 | 2>(2);
 let radioState = $state(emptyRadioState()), radioSnapshot = $state.raw<RadioSnapshot | null>(null);
 let radioDiagnostics = $state.raw<RadioDiagnostics | null>(null), radioSelected = $state(0);
 let radioBusy = $state(false), radioErrorText = $state(''), radioContact = $state('');
@@ -1654,7 +1657,10 @@ onMount(() => {
     if (sourceHash.startsWith(DEVICE_LINK_PREFIX)) {
       try {
         const text = source, link = readDeviceLink(text);
-        if (link.kind === 'invite') { deviceInvitation = link.value; if (screen !== 'account') newDeviceOpen = true; else status = 'Это приглашение для нового устройства. Откройте ссылку на нём; текущий аккаунт не изменён.'; }
+        if (link.kind === 'invite' || link.kind === 'rendezvous') {
+          if (link.kind === 'rendezvous') {
+            void resolvePairingInvitation(link).then(value => { deviceInvitation = value; if (screen !== 'account') newDeviceOpen = true; }).catch(() => { status = 'Ссылка подключения истекла или повреждена.'; });
+          } else deviceInvitation = link.value; if (screen !== 'account') newDeviceOpen = true; else status = 'Это приглашение для нового устройства. Откройте ссылку на нём; текущий аккаунт не изменён.'; }
         else { status = 'Подключение начинается в основном аккаунте: «Настройки → Безопасность → Подключить новое устройство». На втором устройстве отсканируйте его QR; обратная заявка больше не нужна.'; }
       } catch { status = 'Ссылка подключения повреждена. Скопируйте её целиком или покажите новый QR.'; }
       const clean = new URL(location.href); clean.hash = ''; history.replaceState(history.state, '', clean); return;
@@ -1893,8 +1899,9 @@ function releaseAccountLease(): void {
   tabCoordinationUnsupported = false;
 }
 
-async function prepareAccount(mnemonic: string, generation: number) {
-  const account = await accountFromMnemonic(mnemonic);
+async function prepareAccount(mnemonic: string, generation: number, version: 1 | 2 = authIdentityVersion) {
+  const account = await accountFromMnemonic(mnemonic, version);
+  authIdentityVersion = version;
   try {
     if (generation !== authGeneration) throw new Error('auth_cancelled');
     if (accountLease?.accountId !== account.accountId) {
@@ -2658,13 +2665,13 @@ function createAccount() {
   newAccountFlow = true;
   authNickname = '';
   pin = '';
-  registrationWordCount = DEFAULT_SEED_WORD_COUNT;
+  registrationWordCount = 24;
   status = '';
   // Opening the form creates no mnemonic, identity or account lease.
   screen = 'setPin';
 }
 
-async function importAccount() {
+async function importAccount(versionOverride: unknown = undefined) {
   if (authBusy) return;
   newAccountFlow = false;
   authBusy = true;
@@ -2693,7 +2700,8 @@ async function importAccount() {
 
     mnemonic = cleaned;
 
-    const account = await prepareAccount(cleaned, generation);
+    const selectedVersion = versionOverride === 1 || versionOverride === 2 ? versionOverride : restoreIdentityVersion;
+    const account = await prepareAccount(cleaned, generation, selectedVersion);
     if (generation !== authGeneration) { account.identitySeed.fill(0); account.provider.dispose(); return; }
     tempSeed = account.identitySeed;
     identity = account.provider;
@@ -2726,7 +2734,7 @@ async function restoreBackup(backup: OpenedBackup): Promise<boolean> {
   const full = backup.full; backup.full = undefined;
   authNickname = full ? '' : backup.nickname;
   importMnemonic = new TextDecoder().decode(backup.seed);
-  await importAccount();
+  await importAccount(backup.identityVersion ?? 1);
   if (generation !== authGeneration) { disposeFullBackup(full); return false; }
   if (screen === 'setPin') {
     pendingProfileBackup = backup.profiles ? profileRegistrySnapshot(backup.profiles) : undefined;
@@ -2847,7 +2855,7 @@ async function openAllProfileChats(password: string): Promise<boolean> {
   try {
     const vault = await loadVault(password);
     if (!vault) return false;
-    try { account = await accountFromMnemonic(new TextDecoder().decode(vault.mnemonic)); }
+    try { account = await accountFromMnemonic(new TextDecoder().decode(vault.mnemonic), identityVersionFromMetadata(vault.metadata)); }
     finally { vault.mnemonic.fill(0); }
     guard(); if (account.accountId !== owner) throw new Error('profile_owner_mismatch');
     const registry = await readSessionProfiles(account.identitySeed,owner,true,guard);
@@ -2883,7 +2891,7 @@ async function switchActiveProfile(id: string, password: string, current: () => 
   try {
     const vault = await loadVault(password);
     if (!vault) { status = 'Неверный пароль аккаунта.'; return false; }
-    try { account = await accountFromMnemonic(new TextDecoder().decode(vault.mnemonic)); }
+    try { account = await accountFromMnemonic(new TextDecoder().decode(vault.mnemonic), identityVersionFromMetadata(vault.metadata)); }
     finally { vault.mnemonic.fill(0); }
     guard(); if (account.accountId !== owner) throw new Error('profile_owner_mismatch');
     const registry = await readSessionProfiles(account.identitySeed, owner, true, guard);
@@ -2949,7 +2957,8 @@ async function saveWithPin() {
     if (newAccountFlow && !mnemonic) {
       // Only a submitted, valid form may request seed entropy. Retain this seed
       // on a save failure: retrying must never silently replace the account.
-      mnemonic = generateRegistrationMnemonic(pin, registrationWordCount);
+      authIdentityVersion = 2;
+      mnemonic = generateRegistrationMnemonic(pin, 24);
     }
     if (newAccountFlow && !identity) {
       const account = await prepareAccount(mnemonic, generation);
@@ -2965,7 +2974,7 @@ async function saveWithPin() {
         () => { if (generation !== authGeneration || screen !== 'setPin') throw new Error('auth_cancelled'); });
       pendingFullRestored = true;
     }
-    await saveVault(seedBytes, pin, createIdentityMetadata(), trustedDeviceChoice);
+    await saveVault(seedBytes, pin, createIdentityMetadata(authIdentityVersion), trustedDeviceChoice);
     if (generation !== authGeneration) return;
 
     if (pendingProfileBackup && tempSeed) {
@@ -3055,7 +3064,7 @@ async function unlockAccount(automatic = false, password = unlockPin, current = 
       // current value has really decrypted the vault and account setup begins.
       autoUnlockBusy = false;
       const restoredMnemonic = new TextDecoder().decode(vault.mnemonic);
-      const account = await prepareAccount(restoredMnemonic, generation);
+      const account = await prepareAccount(restoredMnemonic, generation, identityVersionFromMetadata(vault.metadata));
       const seed = account.identitySeed;
       try {
         if (generation !== authGeneration || !current() || password !== unlockPin) { account.provider.dispose(); return; }
@@ -6891,6 +6900,12 @@ async function changePassword(): Promise<void> {
     <button type="button" disabled={authBusy} aria-pressed={restoreMethod === 'file'} onclick={() => { restoreMethod = 'file'; status = ''; authNickname = ''; }}>{$i18n.text("Зашифрованный файл")}</button>
   </nav>
   {#if restoreMethod === 'words'}
+    <label for="restore-identity-version">{$i18n.text("Версия аккаунта")}</label>
+    <select id="restore-identity-version" bind:value={restoreIdentityVersion} disabled={authBusy}>
+      <option value={2}>{$i18n.text("v2 — постквантовая защита, 24 слова")}</option>
+      <option value={1}>{$i18n.text("v1 — прежний тестовый аккаунт")}</option>
+    </select>
+    <p class="help-text">{$i18n.text("Фраза без файла не содержит версию аккаунта. Выбор другой версии создаст другой адрес. В зашифрованном бэкапе версия определяется автоматически.")}</p>
     <SeedEntry disabled={authBusy} onComplete={(phrase) => { importMnemonic = phrase; status = ''; void importAccount(); }} />
   {:else}
     <BackupReader onOpened={restoreBackup} label={$i18n.text("Восстановить аккаунт из файла")} />
@@ -6919,10 +6934,10 @@ async function changePassword(): Promise<void> {
       <summary>{$i18n.text("Дополнительные параметры")}</summary>
     <div class="section-title">
       <label for="seed-length">{$i18n.text("Seed-фраза")}</label>
-      <HelpInfo label={$i18n.text("Справка: длина seed-фразы")} text={$i18n.text("Резервная фраза создаётся только после заполнения формы. 24 слова — больше случайности; меньше слов удобнее записать вручную. Фраза восстанавливает аккаунт, это не пароль для входа. При повторной попытке сохранения уже созданная фраза не заменяется.")} />
+      <HelpInfo label={$i18n.text("Справка: длина seed-фразы")} text={$i18n.text("Новые аккаунты используют 24 слова для постквантовой защиты. Фраза восстанавливает аккаунт; пароль открывает приложение на этом устройстве.")} />
     </div>
     <select id="seed-length" bind:value={registrationWordCount} disabled={authBusy || !!mnemonic}>
-      {#each SEED_WORD_COUNTS as count}<option value={count}>{count} {count === 21 ? $i18n.text("слово") : count === 24 ? $i18n.text("слова") : $i18n.text("слов")}</option>{/each}
+      {#each SEED_WORD_COUNTS.filter(count => count === 24) as count}<option value={count}>{count} {$i18n.text("слова")}</option>{/each}
     </select>
     </details>
   {/if}

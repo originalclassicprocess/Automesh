@@ -1,3 +1,6 @@
+import { isIdentityPublicKeyHex, isIdentitySignatureHex } from "../identity/profile";
+import { verifyIdentitySignature } from '../identity/signatures';
+import { validIdentityBase64 } from '../identity/profile';
 import type { IdentityProvider } from '$lib/identity/identity';
 import { accountIdFromPublicKey } from '$lib/addressing/account-id.js';
 import { isValidAccountId } from '$lib/addressing/bech32m.js';
@@ -16,7 +19,7 @@ export const appearanceKey=(a:GroupAppearance)=>a.kind==='settings'?'settings':a
 export function parseGroupAppearance(value:unknown):GroupAppearance|undefined {
   if(!value||typeof value!=='object')return;
   const a=value as GroupAppearance;
-  if(!isValidAccountId(a.by)||!positive(a.revision)||!encoded(a.proof?.publicKey)||!encoded(a.proof?.signature)||
+  if(!isValidAccountId(a.by)||!positive(a.revision)||!validIdentityBase64(a.proof?.publicKey,a.proof?.signature)||
     (a.photo!==''&&!normalizeAvatar(a.photo)))return;
   const common={by:a.by,revision:a.revision,photo:a.photo,proof:{publicKey:a.proof.publicKey,signature:a.proof.signature}};
   if(a.kind==='avatar')return {...common,kind:a.kind};
@@ -41,8 +44,7 @@ export async function verifyGroupAppearance(group:string,a:GroupAppearance){
   try {
     const raw=bytes(a.proof.publicKey);
     if(await accountIdFromPublicKey(raw)!==a.by)return false;
-    const key=await crypto.subtle.importKey('raw',raw,{name:'ECDSA',namedCurve:'P-256'},false,['verify']);
-    return await crypto.subtle.verify({name:'ECDSA',hash:'SHA-256'},key,bytes(a.proof.signature),claim(group,a));
+    return await verifyIdentitySignature(raw,claim(group,a),bytes(a.proof.signature));
   } catch{return false;}
 }
 export function appearanceAllowed(room:GroupRoom,a:GroupAppearance){
@@ -79,6 +81,6 @@ export function parseSettingsNotice(value:unknown):GroupSettingsNotice|undefined
   if(!b||!uuid(b.group)||!uuid(b.id)||!isValidAccountId(b.by)||!positive(b.epoch)||!positive(b.at)||b.at>8.64e15||
     !Array.isArray(b.after)||b.after.length>10||!b.after.every(uuid)||new Set(b.after).size!==b.after.length||
     b.title===undefined&&b.photo!==true||b.title!==undefined&&(typeof b.title!=='string'||!b.title.trim()||b.title.length>60||/[\u0000-\u001f\u007f]/.test(b.title))||
-    !/^04[a-f0-9]{128}$/.test(a.publicKey)||!/^[a-f0-9]{128}$/.test(a.signature))return;
+    !isIdentityPublicKeyHex(a.publicKey)||!isIdentitySignatureHex(a.signature))return;
   return structuredClone(a);
 }

@@ -1,5 +1,6 @@
 <script lang="ts">
   import { tr as i18n } from '$lib/i18n/language';
+  import { decodeAccountAddress } from '../addressing/bech32m.js';
   import { onMount } from 'svelte';
   import QrInput from '../application/QrInput.svelte';
   import NodeScanner from '../transport/NodeScanner.svelte';
@@ -12,7 +13,7 @@
   import { pollDeviceApproval } from './approval-poll';
   import type { DirectoryAuthority } from './membership';
   import type { SignedObject } from '../core/objects';
-  import { submitPairingRequest, pairingRequest, decryptPairingPacket, encryptPairingPacket, pairingComplete } from './pairing';
+  import { submitPairingRequest, pairingRequest, decryptPairingPacket, encryptPairingPacket, pairingComplete, resolvePairingInvitation } from './pairing';
   import DeviceChat from './DeviceChat.svelte';
   import UnlockForm from '../application/UnlockForm.svelte';
   import { AutoUnlock } from '../application/auto-unlock';
@@ -45,7 +46,7 @@
   }
   async function read() {
     if (busy) return; busy = true; error = ''; const token = generation;
-    try { const link = readDeviceLink(input.trim()); if (link.kind !== 'invite') throw new Error('kind'); await accept(link.value); }
+    try { const link = readDeviceLink(input.trim()); await accept(await resolvePairingInvitation(link)); }
     catch { if (alive && token === generation) error = 'Нужен новый QR из открытого основного аккаунта: «Настройки → Безопасность → Подключить новое устройство». QR ноды и старые заявки не подходят.'; }
     finally { if (alive && token === generation) busy = false; }
   }
@@ -60,7 +61,7 @@
     try {
       if (create) { if (!selectedInvitation) throw new Error('device_pair_old_invite'); await accept(selectedInvitation); if (!current()) return; }
       opened = createPendingDeviceBrowser({ trusted: true, isCurrent: openingCurrent });
-      const session = create ? await opened.create(label.trim() || defaultDeviceLabel(navigator.userAgent), entered) : await opened.open(id, entered);
+      const session = create ? await opened.create(label.trim() || defaultDeviceLabel(navigator.userAgent), entered, decodeAccountAddress(expectedOwner)?.version ?? 2) : await opened.open(id, entered);
       if (!openingCurrent()) { session.close(); return; }
       adopted = true; autoBusy = false; password = '';
       host = opened; opened = undefined; vault = session; id = session.deviceId; localStorage.setItem(MARKER, id); onSaved();
@@ -126,7 +127,7 @@
   <section class="enrollment" aria-label={$i18n.text("Подключение нового устройства")}>
     <h2>{$i18n.text("Войти без сида")}</h2>
     {#if !invitationReady}<h3>{$i18n.text("Отсканируйте QR основного аккаунта")}</h3><p>{$i18n.text("На первом устройстве: «Настройки → Безопасность → Подключить новое устройство». Держите это окно открытым.")}</p>
-      <QrInput bind:value={input} label={$i18n.text("QR или ссылка из основного аккаунта")} disabled={busy} maxlength={16384} onScan={() => scanner = true} onImage={image} />
+      <QrInput bind:value={input} label={$i18n.text("QR или ссылка из основного аккаунта")} disabled={busy} maxlength={49152} onScan={() => scanner = true} onImage={image} />
       <button disabled={busy || !input.trim()} onclick={read}>{busy ? $i18n.text("Проверяем…") : $i18n.text("Продолжить")}</button>
     {:else if !vault}
       <p><strong>{nickname || $i18n.text("Ваш аккаунт")}</strong> · {authority ? $i18n.text("доставка через ноду, если она доступна") : $i18n.text("прямой режим без ноды")}</p>

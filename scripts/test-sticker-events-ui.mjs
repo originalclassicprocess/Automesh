@@ -27,7 +27,7 @@ try{
       const phrases=['abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about',
         'legal winner thank year wave sausage worth useful legal winner thank yellow',
         'letter advice cage absurd amount doctor acoustic avoid letter advice cage above'];
-      const accounts=await Promise.all(phrases.map(accountFromMnemonic)),states=[[],[],[]],files=[new Map(),new Map(),new Map()],controllers=[];
+      const accounts=await Promise.all(phrases.map(phrase=>accountFromMnemonic(phrase,1))),states=[[],[],[]],files=[new Map(),new Map(),new Map()],controllers=[];
       let direct=true;
       for(const [index,account]of accounts.entries())controllers.push(new GroupController({self:account.accountId,identity:account.provider,
         active:()=>true,contact:()=>true,allowed:()=>true,nodeEnabled:()=>true,rooms:()=>states[index],
@@ -63,7 +63,7 @@ try{
       await controllers[2].leave(group);await wait(()=>states[0][0].epoch===4);
       direct=false;await Promise.all(controllers.map(c=>c.settled()));
       for(const file of prepared)files[0].set(libraryFileId(file.asset.id),file.bytes.slice());
-      const account=accounts[0];await saveVault(new TextEncoder().encode(phrases[0]),password,createIdentityMetadata(),true);
+      const account=accounts[0];await saveVault(new TextEncoder().encode(phrases[0]),password,createIdentityMetadata(1),true);
       await saveLocalSessionData(await deriveChatStoreKey(account.identitySeed,account.accountId),account.accountId,{
         selfNickname:'Контроль',autoLockMinutes:0,autoReceiveFilesEnabled:false,readReceiptsEnabled:false,peerReadPreferences:{},declaredNames:{},peerPublicKeys:{},
         aliases:Object.fromEntries(accounts.slice(1).map((a,i)=>[a.accountId,'Участник '+(i+1)])),

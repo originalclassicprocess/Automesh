@@ -15,7 +15,7 @@ export async function verifyGroupDelivery(seal:GroupNodeSeal,packet:string,resul
   const packetDigest=await cipherDigest(packet);
   const received:string[]=[],proofs:(GroupReceipt|GroupSavedReceipt)[]=[];
   for(const [peer,text]of Object.entries(result.receipts??{})){
-    if(!members.includes(peer)||typeof text!=='string'||text.length>2048)throw Error('invalid_group_queue_status');
+    if(!members.includes(peer)||typeof text!=='string'||text.length>16384)throw Error('invalid_group_queue_status');
     const receipt=JSON.parse(text);await verifyCourier(receipt,'receipt',peer);
     if(receipt.body.protocol!=='automesh-courier-v1'||receipt.body.from!==peer||receipt.body.to!==result.custodian||receipt.body.id!==result.id||receipt.body.digest!==packetDigest)throw Error('invalid_group_queue_status');
     received.push(peer);

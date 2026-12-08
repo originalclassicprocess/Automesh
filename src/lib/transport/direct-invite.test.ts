@@ -1,3 +1,6 @@
+import { PostQuantumIdentity } from '../identity/post-quantum';
+import { getAccountId } from '../addressing/address';
+import { bytesToHex } from '../message/encoding';
 import { describe, expect, it } from 'vitest';
 import { signDirectInvite, verifyDirectInvite, inviteHash, encodeDirectInvite, decodeDirectInvite,
   directQrFrames, DirectQrCollector } from './direct-invite';
@@ -12,6 +15,20 @@ describe('signed offline pairing codes', () => {
     for (const frame of [...frames].reverse()) result = await collector.add(frame);
     expect(result).toBe(encoded);
     expect(await decodeDirectInvite(result!)).toEqual(offer);
+  });
+  it('round-trips a PQ signature with a large host SDP through bounded animated QR', async () => {
+    const identity = new PostQuantumIdentity(); await identity.fromSeed(new Uint8Array(32).fill(17));
+    try {
+      const publicKey = await identity.getPublicKeyBytes();
+      const extra = btoa(String.fromCharCode(...crypto.getRandomValues(new Uint8Array(16000))));
+      const base = await testOffer();
+      const packet = await signDirectInvite({ ...base, from:await getAccountId(bytesToHex(publicKey)), sdp:base.sdp + 'a=x-test:' + extra + '\r\n' }, {publicKey,sign:b=>identity.sign(b)});
+      const encoded=await encodeDirectInvite(packet); expect(encoded.length).toBeGreaterThan(16000);
+      const frames=await directQrFrames(encoded); expect(frames.length).toBeLessThan(100);
+      const collector=new DirectQrCollector(); let result:string|null=null;
+      for(const frame of frames)result=await collector.add(frame);
+      expect(await decodeDirectInvite(result!)).toEqual(packet);
+    } finally { identity.dispose(); }
   });
   it('rejects a modified SDP, identity or signature', async () => {
     const offer = await testOffer(); const other = await testIdentity(2);

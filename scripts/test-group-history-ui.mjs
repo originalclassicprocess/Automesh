@@ -28,7 +28,7 @@ try {
         const {restoreGroups}=await import('/src/lib/groups/storage.ts');
         const phrases=['abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about',
           'legal winner thank year wave sausage worth useful legal winner thank yellow'];
-        const accounts=await Promise.all(phrases.map(accountFromMnemonic));
+        const accounts=await Promise.all(phrases.map(phrase=>accountFromMnemonic(phrase,1)));
         const states=[[],[]], controllers=[];let direct=true;
         for(const [index,account] of accounts.entries()) controllers.push(new GroupController({self:account.accountId,identity:account.provider,
           active:()=>true,contact:()=>true,allowed:()=>true,rooms:()=>states[index],
@@ -46,7 +46,7 @@ try {
         states[0][0].entries=entries;
         await controllers[0].actOnMessage(id,{kind:'pin',targetId:entries[0].id});
         const account=accounts[0];
-        await saveVault(new TextEncoder().encode(phrases[0]),password,createIdentityMetadata(),true);
+        await saveVault(new TextEncoder().encode(phrases[0]),password,createIdentityMetadata(1),true);
         await saveLocalSessionData(await deriveChatStoreKey(account.identitySeed,account.accountId),account.accountId,{
           selfNickname:'История',autoLockMinutes:0,readReceiptsEnabled:false,peerReadPreferences:{},declaredNames:{},peerPublicKeys:{},
           aliases:{[accounts[1].accountId]:'Участник'},chats:{order:[accounts[1].accountId],byPeer:{[accounts[1].accountId]:{messages:[],contact:'accepted'}}},

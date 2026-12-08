@@ -1,4 +1,5 @@
-import { WebCryptoIdentity } from '../identity/webcrypto';
+import { createVersionedIdentity, type ManagedIdentity } from '../identity/versioned';
+import { decodeAccountAddress } from '../addressing/bech32m.js';
 import { accountIdFromPublicKey } from '../addressing/account-id.js';
 import { isValidAccountId } from '../addressing/bech32m.js';
 import { createProfileRegistry, addProfile, updateProfile, requestInboxConnection, decideInboxConnection,
@@ -21,7 +22,8 @@ export async function openProfileBundle(options: {
   const { scope, records, environment, randomBytes, guard } = options;
   if (!(options.root instanceof Uint8Array) || options.root.length !== 32 || !isValidAccountId(scope)) throw new Error('invalid_profile_bundle');
   const root = new Uint8Array(options.root); let closed = false;
-  const signers = new Set<WebCryptoIdentity>();
+  const version = decodeAccountAddress(scope)?.version ?? 1;
+  const signers = new Set<ManagedIdentity>();
   const requireOpen = () => { if (closed) throw new Error('profile_bundle_closed'); guard(); };
   let store: ReturnType<typeof createProfileRegistryStore>;
   try {
@@ -30,8 +32,8 @@ export async function openProfileBundle(options: {
   } catch (error) { root.fill(0); throw error; }
   const derivedIdentity = async (index: number | null) => {
     requireOpen();
-    const seed = index === null ? root.slice() : await deriveProfileSeed(root, index, environment.subtle);
-    const provider = new WebCryptoIdentity();
+    const seed = index === null ? root.slice() : await deriveProfileSeed(root, index, environment.subtle, version);
+    const provider = await createVersionedIdentity(version);
     try {
       requireOpen(); await provider.fromSeed(seed); requireOpen();
       const accountId = await accountIdFromPublicKey(await provider.getPublicKeyBytes(), environment.subtle); requireOpen();

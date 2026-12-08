@@ -69,7 +69,7 @@ async function prepare(page,phrase,{peer='',personal=false,noNode=false}={}){
     const {accountFromMnemonic}=await import('/src/lib/application/account.ts');const {saveVault}=await import('/src/lib/vault/vault.ts');
     const {createIdentityMetadata}=await import('/src/lib/identity/metadata.ts');const {deriveChatStoreKey,saveLocalChatData}=await import('/src/lib/chat/local-store.ts');
     const {emptyCourierState}=await import('/src/lib/node/courier-state.ts');const {emptyOfflineState}=await import('/src/lib/node/offline-state.ts');
-    const account=await accountFromMnemonic(phrase);await saveVault(new TextEncoder().encode(phrase),password,createIdentityMetadata(),true);
+    const account=await accountFromMnemonic(phrase);await saveVault(new TextEncoder().encode(phrase),password,createIdentityMetadata(1),true);
     let owner=account.accountId,seed=account.identitySeed,provider=account.provider;
     if(personal){const {openBrowserProfileBundle}=await import('/src/lib/profiles/browser.ts');const {deriveProfileSeed}=await import('/src/lib/profiles/keys.ts');const {WebCryptoIdentity}=await import('/src/lib/identity/webcrypto.ts');const {accountIdFromPublicKey}=await import('/src/lib/addressing/account-id.js');
       const bundle=await openBrowserProfileBundle({root:seed,scope:owner,trusted:true});try{const registry=await bundle.initializePersonal(),profile=registry.profiles.find(p=>p.role==='personal');seed=await deriveProfileSeed(account.identitySeed,profile.index,crypto.subtle);provider=new WebCryptoIdentity();await provider.fromSeed(seed);owner=await accountIdFromPublicKey(await provider.getPublicKeyBytes());}finally{bundle.close();}}

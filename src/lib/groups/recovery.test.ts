@@ -1,7 +1,7 @@
 import {expect,it,vi} from 'vitest';
 import {groupContextFingerprint,signMembership} from './mls';
 import {GroupController} from './GroupController';
-import {WebCryptoIdentity} from '$lib/identity/webcrypto';
+import {PostQuantumIdentity} from '$lib/identity/post-quantum';
 import {accountIdFromPublicKey} from '$lib/addressing/account-id';
 import {deriveChatStoreKey} from '$lib/chat/local-store';
 import {openGroupArchive,type GroupArchive} from './recovery';
@@ -9,7 +9,7 @@ import {restoreGroups,type GroupRooms} from './storage';
 import {parseGroupFrame} from './protocol';
 
 async function fixture(count=3){
-  const accounts=await Promise.all(Array.from({length:count},(_,i)=>i+1).map(async n=>{const seed=new Uint8Array(32).fill(n),identity=new WebCryptoIdentity();
+  const accounts=await Promise.all(Array.from({length:count},(_,i)=>i+1).map(async n=>{const seed=new Uint8Array(32).fill(n),identity=new PostQuantumIdentity();
     await identity.fromSeed(seed);const address=await accountIdFromPublicKey(await identity.getPublicKeyBytes());
     return {identity,address,key:await deriveChatStoreKey(seed,address)};}));
   const rooms:GroupRooms[]=accounts.map(()=>[]),offline=new Set<number>(),errors:unknown[]=[];

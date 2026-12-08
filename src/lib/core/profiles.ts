@@ -1,5 +1,5 @@
 import { canonicalJson } from './canonical';
-import { isValidAccountId } from '../addressing/bech32m.js';
+import { isValidAccountId, decodeAccountAddress } from '../addressing/bech32m.js';
 import { UUID_PATTERN } from './objects';
 
 export const PROFILE_ROLES = ['main', 'personal', 'incoming', 'outgoing', 'custom'] as const;
@@ -16,7 +16,7 @@ export interface InboxConnection {
   status: 'pending' | 'active' | 'revoked' | 'rejected';
 }
 export interface ProfileRegistry {
-  schema: 1; derivation: 'automesh-profile-hkdf-p256-v1'; nextIndex: number; lastNow: number;
+  schema: 1 | 2; derivation: 'automesh-profile-hkdf-p256-v1' | 'automesh-profile-hkdf-pq-v2'; nextIndex: number; lastNow: number;
   profiles: ProfileEntry[]; connections: InboxConnection[];
 }
 const MAX_PROFILES = 256, MAX_CONNECTIONS = 128;
@@ -34,14 +34,14 @@ const fail = (): never => { throw new Error('invalid_profile_registry'); };
 export function profileRegistrySnapshot(value: unknown): ProfileRegistry {
   const registry = JSON.parse(canonicalJson(value)) as ProfileRegistry;
   if (!registry || !exact(registry, ['schema', 'derivation', 'nextIndex', 'lastNow', 'profiles', 'connections']) || !time(registry.lastNow) ||
-      registry.schema !== 1 || registry.derivation !== 'automesh-profile-hkdf-p256-v1' ||
+      ![1,2].includes(registry.schema) || registry.derivation !== (registry.schema === 1 ? 'automesh-profile-hkdf-p256-v1' : 'automesh-profile-hkdf-pq-v2') ||
       !Number.isSafeInteger(registry.nextIndex) || registry.nextIndex < 1 || registry.nextIndex > 0x100000000 ||
       !Array.isArray(registry.profiles) || !registry.profiles.length || registry.profiles.length > MAX_PROFILES ||
       !Array.isArray(registry.connections) || registry.connections.length > MAX_CONNECTIONS) fail();
   const ids = new Set<string>(), addresses = new Set<string>(), indices = new Set<number>();
   for (const p of registry.profiles) {
     if (!p || !exact(p, ['id', 'accountId', 'index', 'name', 'role', 'archived', 'createdAt']) ||
-        !UUID_PATTERN.test(p.id) || !isValidAccountId(p.accountId) || !validName(p.name) || !PROFILE_ROLES.includes(p.role) ||
+        !UUID_PATTERN.test(p.id) || !isValidAccountId(p.accountId) || decodeAccountAddress(p.accountId)?.version !== registry.schema || !validName(p.name) || !PROFILE_ROLES.includes(p.role) ||
         typeof p.archived !== 'boolean' || !time(p.createdAt) || ids.has(p.id) || addresses.has(p.accountId) ||
         (p.index !== null && (!Number.isSafeInteger(p.index) || p.index < 0 || p.index >= registry.nextIndex || indices.has(p.index)))) fail();
     ids.add(p.id); addresses.add(p.accountId); if (p.index !== null) indices.add(p.index);
@@ -69,7 +69,8 @@ export function profileRegistrySnapshot(value: unknown): ProfileRegistry {
 }
 
 export function createProfileRegistry(main: ProfileEntry, legacy?: ProfileEntry): ProfileRegistry {
-  return profileRegistrySnapshot({ schema: 1, derivation: 'automesh-profile-hkdf-p256-v1', nextIndex: 1, lastNow: main.createdAt,
+  const version = decodeAccountAddress(main.accountId)?.version ?? 1;
+  return profileRegistrySnapshot({ schema: version, derivation: version === 1 ? 'automesh-profile-hkdf-p256-v1' : 'automesh-profile-hkdf-pq-v2', nextIndex: 1, lastNow: main.createdAt,
     profiles: legacy ? [main, legacy] : [main], connections: [] });
 }
 export function addProfile(value: unknown, entry: ProfileEntry): ProfileRegistry {

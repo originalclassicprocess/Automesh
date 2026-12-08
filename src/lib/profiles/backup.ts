@@ -1,5 +1,6 @@
 import { profileRegistrySnapshot, type ProfileRegistry } from '../core/profiles';
-import { WebCryptoIdentity } from '../identity/webcrypto';
+import { createVersionedIdentity } from '../identity/versioned';
+import { decodeAccountAddress } from '../addressing/bech32m.js';
 import { accountIdFromPublicKey } from '../addressing/account-id.js';
 import { deriveProfileSeed } from './keys';
 
@@ -8,10 +9,12 @@ import { deriveProfileSeed } from './keys';
 export async function verifyProfileRegistry(root: Uint8Array, scope: string, value: unknown,
   guard: () => void = () => {}): Promise<ProfileRegistry> {
   const registry = profileRegistrySnapshot(value), copy = new Uint8Array(root);
+  const version = decodeAccountAddress(scope)?.version ?? 1;
+  if (registry.schema !== version) throw new Error('profile_backup_owner_mismatch');
   if (copy.length !== 32) { copy.fill(0); throw new Error('invalid_profile_root'); }
   try {
     guard();
-    const owner = new WebCryptoIdentity();
+    const owner = await createVersionedIdentity(version);
     try {
       await owner.fromSeed(copy); guard();
       if (await accountIdFromPublicKey(await owner.getPublicKeyBytes(), crypto.subtle) !== scope)
@@ -19,8 +22,8 @@ export async function verifyProfileRegistry(root: Uint8Array, scope: string, val
     } finally { owner.dispose(); }
     for (const profile of registry.profiles) {
       guard();
-      const seed = profile.index === null ? copy.slice() : await deriveProfileSeed(copy, profile.index, crypto.subtle);
-      const identity = new WebCryptoIdentity();
+      const seed = profile.index === null ? copy.slice() : await deriveProfileSeed(copy, profile.index, crypto.subtle, version);
+      const identity = await createVersionedIdentity(version);
       try {
         await identity.fromSeed(seed); guard();
         if (await accountIdFromPublicKey(await identity.getPublicKeyBytes(), crypto.subtle) !== profile.accountId)
@@ -39,6 +42,7 @@ export function mergeProfileBackup(current: ProfileRegistry | undefined, importe
   incoming.connections = [];
   if (!current) return incoming;
   const local = profileRegistrySnapshot(current);
+  if (local.schema !== incoming.schema) throw new Error('profile_backup_conflict');
   for (const profile of incoming.profiles) {
     const matches = local.profiles.filter(p => p.id === profile.id || p.accountId === profile.accountId || p.index === profile.index);
     if (matches.length) {

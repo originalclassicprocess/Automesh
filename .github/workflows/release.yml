@@ -42,6 +42,14 @@ jobs:
       - run: npm run release -- --output .release/automesh-public-release
       - run: node scripts/test-pwa-shell.mjs
       - run: npm run test:production
+      - name: Install only packaged production dependencies
+        run: npm --prefix .release/automesh-public-release ci --omit=dev --ignore-scripts
+      - name: Verify the packaged server with post-quantum registrations
+        env:
+          TEST_APP_DIRECTORY: .release/automesh-public-release
+        run: npm run test:production
+      - name: Remove disposable package dependencies before archiving
+        run: rm -rf -- .release/automesh-public-release/node_modules
       - name: Validate and archive the public package
         shell: bash
         run: |

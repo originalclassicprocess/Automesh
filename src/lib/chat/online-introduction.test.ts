@@ -2,7 +2,7 @@ import { afterEach, expect, it, vi } from 'vitest';
 import { OnlineIntroduction, type IntroductionOptions, type IntroductionRequest, type IntroductionStatus } from './online-introduction';
 import type { IntroductionPort, IntroductionWire } from '../transport/introduction-relay';
 import { IntroductionRelay } from '../transport/introduction-relay';
-import { WebCryptoIdentity } from '../identity/webcrypto';
+import { PostQuantumIdentity } from '../identity/post-quantum';
 import { getAccountId } from '../addressing/address';
 import { bytesToHex } from '../message/encoding';
 import { contactHandshake } from '../application/contact-handshake';
@@ -46,7 +46,7 @@ const cleanup:Array<()=>void>=[];
 afterEach(()=>{cleanup.splice(0).forEach(f=>f());vi.restoreAllMocks();});
 async function identity(n:number):Promise<ChatIdentity> {
   const seed=new Uint8Array(32);seed[31]=n;
-  const provider=new WebCryptoIdentity();const id=await provider.fromSeed(seed);
+  const provider=new PostQuantumIdentity();const id=await provider.fromSeed(seed);
   cleanup.push(()=>provider.dispose());
   return {provider,address:await getAccountId(bytesToHex(id.publicKey))};
 }
@@ -150,7 +150,7 @@ it('rejects a forged envelope and a replay without granting consent or duplicati
   const bus=new Bus(),a=await client(bus,7),b=await client(bus,8,'new');
   await a.connect(b.id.address);await wait(()=>expect(b.saved).toHaveLength(1));
   const wire=bus.frames.filter(e=>e.peer===a.id.address&&e.kind==='frame').at(-1)!;
-  const forged=decodeMessage(Uint8Array.from(atob(wire.frame!),c=>c.charCodeAt(0)));forged.signature[0]^=1;
+  const forged=decodeMessage(Uint8Array.from(atob(wire.frame!),c=>c.charCodeAt(0)));forged.signature[forged.signature.length-1]^=1;
   b.port.emit({...wire,frame:btoa(String.fromCharCode(...new Uint8Array(encodeMessage(forged))))});
   b.port.emit(wire);
   await new Promise(r=>setTimeout(r,30));

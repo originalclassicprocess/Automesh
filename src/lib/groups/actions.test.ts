@@ -32,7 +32,7 @@ it('fits a full group action inventory and a full message inventory in the exist
   const frame = { type:'sync', group:crypto.randomUUID(), epoch:1, requestEpoch:true,
     hasWelcome:true, known:digests.slice(0,GROUP_SYNC_PAGE), seen:Array(GROUP_SYNC_PAGE).fill(2 ** (MAX_GROUP_MEMBERS * 2) - 1),
     actionKnown:digests.map(groupActionToken).join(''),
-    profiles:accounts.map(by => ({ by, revision:Date.now(), nickname:'名'.repeat(32), publicKey:'A'.repeat(88), signature:'A'.repeat(88) })),
+    profiles:accounts.map(by => ({ by, revision:Date.now(), nickname:'名'.repeat(32), publicKey:btoa(String.fromCharCode(4, ...new Uint8Array(64))), signature:btoa(String.fromCharCode(...new Uint8Array(64))) })),
   };
   expect(new TextEncoder().encode(GROUP_PREFIX + JSON.stringify(frame)).length).toBeLessThanOrEqual(GROUP_PACKET_BYTES);
   expect(parseGroupFrame(frame)).toEqual(frame);

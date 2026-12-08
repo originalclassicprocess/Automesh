@@ -6,13 +6,14 @@ const MAX_NODES = 4096;
 // Automesh JSON v1, NOT an implementation of RFC 8785. Key ordering is JS
 // UTF-16 sort, finite JSON numbers, no getters/prototypes/toJSON. Version this
 // encoding rather than changing bytes of already-signed records.
-export function canonicalJson(value: unknown): string {
+export function canonicalJson(value: unknown, maximum = OBJECT_MAX_BYTES): string {
+  if (!Number.isSafeInteger(maximum) || maximum < 1 || maximum > 512 * 1024) throw new Error('object_size_limit');
   let nodes = 0;
   let budget = 0;
   const visiting = new Set<object>();
   const charge = (part: string) => {
     budget += new TextEncoder().encode(part).length;
-    if (budget > OBJECT_MAX_BYTES) throw new Error('object_size_limit');
+    if (budget > maximum) throw new Error('object_size_limit');
     return part;
   };
   const visit = (item: unknown, depth: number): string => {
@@ -24,7 +25,7 @@ export function canonicalJson(value: unknown): string {
       return charge(JSON.stringify(item));
     }
     if (typeof item === 'string') {
-      if (item.length > OBJECT_MAX_BYTES) throw new Error('object_size_limit');
+      if (item.length > maximum) throw new Error('object_size_limit');
       return charge(JSON.stringify(item));
     }
     if (!item || typeof item !== 'object' || visiting.has(item)) throw new Error('invalid_json_value');

@@ -2,7 +2,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { mkdtemp, rm, readFile, readdir } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { WebCryptoIdentity } from '../../src/lib/identity/webcrypto';
+import { PostQuantumIdentity } from '../../src/lib/identity/post-quantum';
 import { accountIdFromPublicKey } from '../../src/lib/addressing/account-id.js';
 import { webCryptoEnvironment } from '../../src/lib/core/ports';
 import { createOwnerDeviceStore } from '../../src/lib/devices/owner-store';
@@ -27,7 +27,7 @@ function records(): CoreRecordStore {
 }
 const key = () => crypto.subtle.generateKey({ name: 'AES-GCM', length: 256 }, false, ['encrypt', 'decrypt']);
 async function fixture() {
-  const environment = webCryptoEnvironment(), nodeSigner = new WebCryptoIdentity(); await nodeSigner.create(); cleanups.push(() => nodeSigner.dispose());
+  const environment = webCryptoEnvironment(), nodeSigner = new PostQuantumIdentity(); await nodeSigner.create(); cleanups.push(() => nodeSigner.dispose());
   const directory = await mkdtemp(join(tmpdir(), 'automesh-device-mail-')); cleanups.push(() => rm(directory, { recursive: true, force: true }));
   const authority = { url: 'https://node.example', nodeId: 'a'.repeat(32), publicKey: Buffer.from(await nodeSigner.getPublicKeyBytes()).toString('hex') };
   const policies = new Map<string, SignedObject>();
@@ -35,16 +35,16 @@ async function fixture() {
     allowed: () => true, sign: (purpose: string, body: unknown) => signCourier(purpose, body, nodeSigner), availableBytes: () => 64 * 1024 * 1024 };
   let node = await new DeviceDirectory(directory, nodeOptions).initialize(), loseAck = false;
   async function account(label: string) {
-    const signer = new WebCryptoIdentity(); await signer.create(); cleanups.push(() => signer.dispose());
+    const signer = new PostQuantumIdentity(); await signer.create(); cleanups.push(() => signer.dispose());
     const owner = await accountIdFromPublicKey(await signer.getPublicKeyBytes());
     const store = createOwnerDeviceStore({ owner, signer, key: await key(), records: records(), environment, guard() {} }); cleanups.push(() => store.close());
     await store.bindDirectory(authority, true); await store.setPrimaryEnabled(true, true);
-    const phone = await createDeviceRequest(label, environment); cleanups.push(() => phone.close());
+    const phone = await createDeviceRequest(label, environment, 2); cleanups.push(() => phone.close());
     const certificate = await store.approve(phone.request, { approved: true, comparisonCode: await deviceComparisonCode(owner, phone.request, environment) });
     async function publish() { const roster = await store.publish(); policies.set(owner, roster); await node.handle('/devices/publish', { address: owner }, { roster }); return roster; }
     await publish(); return { owner, signer, store, phone, certificate, publish };
   }
-  async function endpoint(owner: string, identity: WebCryptoIdentity | typeof a.phone.signer, device: string) {
+  async function endpoint(owner: string, identity: PostQuantumIdentity | typeof a.phone.signer, device: string) {
     const storage = await key(), mailRecords = records(), deliveryRecords = records(), visible: string[] = [], errors: unknown[] = [];
     let engine: ReturnType<typeof createDeviceDelivery>, mail: ReturnType<typeof createDeviceNodeMail>, offlinePolicy = false, allowCached = false;
     const request = async (_: unknown, path: string, body: unknown) => {

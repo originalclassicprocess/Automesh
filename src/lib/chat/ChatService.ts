@@ -1,3 +1,4 @@
+import { fragmentGroupContent, GroupFragmentReceiver, GROUP_FRAGMENT_PREFIX, GROUP_LOGICAL_BYTES } from '../groups/fragments';
 // ============================================================
 // MeshAutonomy — ChatService
 // Оркестрирует транспорт, подпись и верификацию сообщений.
@@ -11,6 +12,7 @@ import { bytesToHex } from '$lib/message/encoding';
 import { verifySignedEnvelope } from '../core/envelopes';
 import { webCryptoEnvironment } from '../core/ports';
 import { SecureSessions } from './secure-session';
+import { decodeAccountAddress } from '../addressing/bech32m.js';
 import { decodeFileChunk, encodeFileChunk, normalizeFileOffer, type FileOffer } from './file-transfer';
 import { encodeChatContent, decodeChatContent, type MessageDetails } from './message-details';
 import { normalizeAvatar } from './avatar';
@@ -54,6 +56,9 @@ export type DeviceControlKind = 'roster' | 'packet' | 'policy-request' | 'policy
 
 export class ChatService {
   private transport: Transport;
+  private groupFragments = new GroupFragmentReceiver();
+  private controlSendQueues = new Map<string, Promise<void>>();
+  private controlQueuedBytes = 0;
   private identity: ChatIdentity | null = null;
   private generation = 0;
   private secureSessions: SecureSessions | null = null;
@@ -125,6 +130,7 @@ export class ChatService {
         const onlinePeer: Peer = { address: peer, transport: this.transport.capabilities.type, lastSeen: Date.now() };
         for (const h of this.peerChangeHandlers) h(onlinePeer, 'joined');
       },
+      { version: decodeAccountAddress(identity.address)?.version ?? 1 },
     );
 
     // Пробрасываем события транспорта наружу
@@ -136,6 +142,7 @@ export class ChatService {
     this.transport.onPeerChange((peer, event) => {
       if (!current()) return;
       if (event === 'left') {
+        this.groupFragments.clear(peer.address);
         this.messageFeaturesAnnounced.delete(peer.address);
         this.peerEpochs.set(peer.address,(this.peerEpochs.get(peer.address) ?? 0) + 1);
         // Old asynchronous work remains guarded by its captured epoch. It must
@@ -199,6 +206,9 @@ export class ChatService {
   async connect(peerAddress: string): Promise<void> {
 
     if (!this.identity) throw new Error('not_initialized');
+    const ownVersion = decodeAccountAddress(this.identity.address)?.version;
+    const peerVersion = decodeAccountAddress(peerAddress)?.version;
+    if (ownVersion && peerVersion && ownVersion !== peerVersion) throw new Error('secure_crypto_profile_mismatch');
     this.introduction?.start(peerAddress);
     await this.transport.connect({
       address:   peerAddress,
@@ -208,6 +218,7 @@ export class ChatService {
   }
 
   async disconnect(): Promise<void> {
+    this.groupFragments.clear(); this.controlSendQueues.clear(); this.controlQueuedBytes = 0;
     this.introduction?.close(); this.introduction = undefined;
     for (const cancel of this.connectionWaiters) cancel();
     for (const handler of this.disconnectHandlers) { try { handler(); } catch { /* Optional UI teardown must not retain a secure chat session. */ } }
@@ -261,8 +272,27 @@ export class ChatService {
   async sendGroupFrame(peer: string, frame: GroupFrame): Promise<void> {
     if (!this.isDirectReady(peer) || !parseGroupFrame(frame)) throw new Error('group_direct_unavailable');
     const content = GROUP_PREFIX + JSON.stringify(frame);
-    if (new TextEncoder().encode(content).length > GROUP_PACKET_BYTES) throw new Error('group_frame_too_large');
-    await this.sendPayload(content, peer);
+    const length = new TextEncoder().encode(content).length;
+    if (length > GROUP_LOGICAL_BYTES) throw new Error('group_frame_too_large');
+    await this.sendControlContent(content, peer);
+  }
+
+  private async sendControlContent(content: string, peer: string) {
+    const length = new TextEncoder().encode(content).length;
+    if (length > GROUP_LOGICAL_BYTES || this.controlQueuedBytes + length > 8 * GROUP_LOGICAL_BYTES) throw new Error('group_frame_too_large');
+    const generation = this.generation, epoch = this.peerEpochs.get(peer) ?? 0;
+    this.controlQueuedBytes += length;
+    const prior = this.controlSendQueues.get(peer) ?? Promise.resolve();
+    const next = prior.catch(() => {}).then(async () => {
+      this.requirePeerCurrent(peer, epoch, generation);
+      const parts = length <= GROUP_PACKET_BYTES ? [content] : await fragmentGroupContent(content);
+      for (const part of parts) { this.requirePeerCurrent(peer, epoch, generation); await this.sendPayload(part, peer); }
+    });
+    this.controlSendQueues.set(peer, next);
+    try { await next; } finally {
+      if (this.generation === generation) this.controlQueuedBytes -= length;
+      if (this.controlSendQueues.get(peer) === next) this.controlSendQueues.delete(peer);
+    }
   }
 
   onGroupFrame(callback: (peer: string, frame: GroupFrame) => unknown) {
@@ -324,8 +354,9 @@ export class ChatService {
   onCourierBundle(handler: (peer: string, value: unknown) => unknown): void { this.courierBundleHandlers.push(handler); }
   async sendDeviceControl(kind: DeviceControlKind, value: unknown, peer: string): Promise<void> {
     const json = JSON.stringify(value);
-    if (new TextEncoder().encode(json).length > 60000) throw new Error('device_control_limit');
-    await this.sendPayload(`\u0000automesh-devices-v2:${kind}:${json}`, peer);
+    if (new TextEncoder().encode(json).length > 512 * 1024) throw new Error('device_control_limit');
+    const content = `\u0000automesh-devices-v2:${kind}:${json}`;
+    await this.sendControlContent(content, peer);
   }
   onDeviceControl(handler: (peer: string, kind: DeviceControlKind, value: unknown) => unknown): () => void {
     this.deviceHandlers.push(handler); return () => { this.deviceHandlers = this.deviceHandlers.filter(h => h !== handler); };
@@ -470,15 +501,23 @@ export class ChatService {
         for (const handler of this.fileChunkHandlers) { this.requireCurrent(generation); await handler(from, fileChunk.id, fileChunk.index, fileChunk.bytes); }
         return;
       }
-      const content = new TextDecoder().decode(textBytes);
+      let content = new TextDecoder().decode(textBytes);
+      let reassembled = false;
+      if (content.startsWith(GROUP_FRAGMENT_PREFIX)) {
+        const complete = await this.groupFragments.accept(from, content);
+        this.requirePeerCurrent(from, peerEpoch, generation);
+        if (!complete) return;
+        if (!complete.startsWith(GROUP_PREFIX) && !complete.startsWith('\u0000automesh-devices-v2:')) throw new Error('group_invalid_fragment');
+        content = complete; reassembled = true;
+      }
       if (content.startsWith(GROUP_PREFIX)) {
-        if (textBytes.length > GROUP_PACKET_BYTES || !this.groupHandlers.length) return;
+        if ((!reassembled && textBytes.length > GROUP_PACKET_BYTES) || !this.groupHandlers.length) return;
         const frame = parseGroupFrame(JSON.parse(content.slice(GROUP_PREFIX.length)));
         if (frame) for (const handler of this.groupHandlers) { this.requireCurrent(generation); await handler(from, frame); }
         return;
       }
       if (content.startsWith('\u0000automesh-devices-v2:')) {
-        if (textBytes.length > 60080) throw new Error('device_control_limit');
+        if ((!reassembled && textBytes.length > 60080) || content.length > 512 * 1024 + 128) throw new Error('device_control_limit');
         const prefix = '\u0000automesh-devices-v2:', rest = content.slice(prefix.length), colon = rest.indexOf(':');
         const kind = rest.slice(0, colon);
         if (colon < 0 || kind !== 'roster' && kind !== 'packet' && kind !== 'policy-request' && kind !== 'policy-reply' && kind !== 'history') return;

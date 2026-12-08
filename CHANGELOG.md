@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.6.0 — versioned hybrid post-quantum messaging (2026-12-07)
+
+New identity v2 accounts, direct sessions, offline HPKE, production MLS groups,
+linked devices, profiles and backups. Bounded control fragmentation, short
+encrypted pairing QR and compact node authorization. Requires node 0.5.0 and
+runtime dependency maintenance. LoRa and native WebRTC media remain classical;
+experimental integration, not independently audited. See docs/RELEASE_0_6_0.md.
+
 ## 0.5.46 — transfer status, shared music and voice messages (2026-12-06)
 
 Reconcile P2P/node progress and terminal receipts, use one music queue in personal

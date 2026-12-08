@@ -6,7 +6,7 @@ import { join, resolve, relative, isAbsolute } from 'node:path';
 import WebSocket from 'ws';
 import { createHomeNode } from './application.js';
 import { testProtector } from './test-protection.fixture.js';
-import { WebCryptoIdentity } from '$lib/identity/webcrypto';
+import { PostQuantumIdentity } from '$lib/identity/post-quantum';
 import { accountIdFromPublicKey } from '$lib/addressing/account-id.js';
 import { registrationProofBytes } from '$lib/transport/registration-proof.js';
 import { signedNodeRequest } from '$lib/node/client';
@@ -16,7 +16,7 @@ import { signCourier } from '$lib/node/courier-crypto';
 import { COURIER_ROUTE_PROTOCOL } from '$lib/node/courier-route.js';
 import { emptySessionChats, ensureConversation, receiveMessage, recordSentMessage, setContactState, setDeliveryStatus } from '$lib/chat/session-chats';
 
-const nativeFetch=globalThis.fetch, nodes:any[]=[], directories:string[]=[], workers:CourierController[]=[], sockets:WebSocket[]=[], identities:WebCryptoIdentity[]=[];
+const nativeFetch=globalThis.fetch, nodes:any[]=[], directories:string[]=[], workers:CourierController[]=[], sockets:WebSocket[]=[], identities:PostQuantumIdentity[]=[];
 afterEach(async()=>{
   workers.forEach(w=>w.stop()); await Promise.all(workers.splice(0).map(w=>w.settled()));
   sockets.splice(0).forEach(s=>s.terminate());
@@ -28,7 +28,7 @@ afterEach(async()=>{
   }
   identities.splice(0).forEach(i=>i.dispose()); vi.unstubAllGlobals(); vi.restoreAllMocks();
 });
-async function account(){const identity=new WebCryptoIdentity();await identity.create();identities.push(identity);
+async function account(){const identity=new PostQuantumIdentity();await identity.create();identities.push(identity);
   return {identity,address:await accountIdFromPublicKey(await identity.getPublicKeyBytes())};}
 async function node(scope:'lan'|'internet',directory?:string,protector=testProtector(),port=0){
   if(!directory){directory=await mkdtemp(join(tmpdir(),'automesh-route-'));directories.push(directory);}

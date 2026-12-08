@@ -2,7 +2,7 @@ import type { IdentityProvider } from '../identity/identity';
 import type { ChatService } from '../chat/ChatService';
 import type { SignedObject } from '../core/objects';
 import { webCryptoEnvironment } from '../core/ports';
-import { canonicalJson } from '../core/canonical';
+import { canonicalJson as boundedCanonicalJson } from '../core/canonical';
 import { requireNodeNetwork } from '../node/client';
 import { createDirectoryClient } from './directory-client';
 import { createDeviceDelivery, type DeviceEvent } from './delivery';
@@ -221,3 +221,5 @@ export async function openDeviceRuntime(options: DeviceRuntimeOptions) {
   });
 }
 export { openDirectDeviceRuntime };
+
+function canonicalJson(value: unknown) { return boundedCanonicalJson(value, 512 * 1024); }

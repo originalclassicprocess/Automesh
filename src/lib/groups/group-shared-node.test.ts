@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { once } from 'node:events';
 import { accountIdFromPublicKey } from '$lib/addressing/account-id';
-import { WebCryptoIdentity } from '$lib/identity/webcrypto';
+import { PostQuantumIdentity } from '$lib/identity/post-quantum';
 import { GroupController } from './GroupController';
 import { restoreGroups, type GroupRooms } from './storage';
 import { groupDelivery } from './presentation';
@@ -31,7 +31,7 @@ async function fixture(recovery=false) {
     secretProtector,testHttp:true,localRouteScope:'internet'});
   const server=service.createPublicServer();server.listen(0,'127.0.0.1');await once(server,'listening');
   hosts.push('127.0.0.1:'+server.address().port);let url='http://'+hosts[1];
-  const accounts=await Promise.all([1,2,3].map(async()=>{const identity=new WebCryptoIdentity();await identity.create();return {
+  const accounts=await Promise.all([1,2,3].map(async()=>{const identity=new PostQuantumIdentity();await identity.create();return {
     identity,address:await accountIdFromPublicKey(await identity.getPublicKeyBytes()),
     key:await crypto.subtle.generateKey({name:'AES-GCM',length:256},false,['encrypt','decrypt']),publicKey:Buffer.from(await identity.getPublicKeyBytes()).toString('hex') };}));
   await service.state.change((s:any)=>{s.owner={address:accounts[0].address,publicKey:accounts[0].publicKey};

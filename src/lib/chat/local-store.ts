@@ -1,3 +1,4 @@
+import { isIdentityPublicKeyHex } from "../identity/profile";
 import {normalizeAgentSettings,type AgentSettings} from '$lib/agents/model';
 import {normalizeAgentChatLimits,type AgentChatLimits} from '$lib/agents/limits';
 import { normalizeLocalAgentHistory, type LocalAgentMessage } from '$lib/agents/local-chat';
@@ -194,7 +195,7 @@ function cleanPublicKeys(value: unknown): Record<string, string> {
   const result: Record<string, string> = {};
   if (!value || typeof value !== 'object' || Array.isArray(value)) return result;
   for (const [accountId, publicKey] of Object.entries(value)) {
-    if (isValidAccountId(accountId) && typeof publicKey === 'string' && /^04[0-9a-f]{128}$/.test(publicKey)) {
+    if (isValidAccountId(accountId) && typeof publicKey === 'string' && isIdentityPublicKeyHex(publicKey)) {
       result[accountId] = publicKey;
     }
   }

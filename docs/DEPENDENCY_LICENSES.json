@@ -11,9 +11,9 @@
     },
     {
       "name": "@hpke/common",
-      "version": "1.10.1",
+      "version": "1.13.0",
       "license": "MIT",
-      "development": true,
+      "development": false,
       "installed": true,
       "notices": [
         "LICENSE"
@@ -24,6 +24,16 @@
       "version": "1.9.0",
       "license": "MIT",
       "development": true,
+      "installed": true,
+      "notices": [
+        "LICENSE"
+      ]
+    },
+    {
+      "name": "@hpke/hybridkem-x-wing",
+      "version": "0.7.1",
+      "license": "MIT",
+      "development": false,
       "installed": true,
       "notices": [
         "LICENSE"
@@ -339,9 +349,9 @@
     },
     {
       "name": "@noble/ciphers",
-      "version": "2.1.1",
+      "version": "2.4.0",
       "license": "MIT",
-      "development": true,
+      "development": false,
       "installed": true,
       "notices": [
         "LICENSE"
@@ -368,8 +378,8 @@
       ]
     },
     {
-      "name": "@noble/hashes",
-      "version": "2.2.0",
+      "name": "@noble/post-quantum",
+      "version": "0.7.1",
       "license": "MIT",
       "development": false,
       "installed": true,
@@ -915,6 +925,16 @@
     },
     {
       "name": "@scure/bip39",
+      "version": "2.2.0",
+      "license": "MIT",
+      "development": false,
+      "installed": true,
+      "notices": [
+        "LICENSE"
+      ]
+    },
+    {
+      "name": "@noble/hashes",
       "version": "2.2.0",
       "license": "MIT",
       "development": false,
@@ -2012,6 +2032,16 @@
       ]
     },
     {
+      "name": "mlkem",
+      "version": "2.7.2",
+      "license": "MIT",
+      "development": false,
+      "installed": true,
+      "notices": [
+        "LICENSE"
+      ]
+    },
+    {
       "name": "mri",
       "version": "1.2.0",
       "license": "MIT",
@@ -2547,6 +2577,26 @@
       ]
     },
     {
+      "name": "ts-mls",
+      "version": "2.0.0",
+      "license": "MIT",
+      "development": true,
+      "installed": true,
+      "notices": [
+        "LICENSE"
+      ]
+    },
+    {
+      "name": "@hpke/core",
+      "version": "1.10.1",
+      "license": "MIT",
+      "development": true,
+      "installed": true,
+      "notices": [
+        "LICENSE"
+      ]
+    },
+    {
       "name": "tslib",
       "version": "2.9.1",
       "license": "0BSD",
@@ -2656,7 +2706,7 @@
     },
     {
       "name": "ws",
-      "version": "8.21.3",
+      "version": "8.23.1",
       "license": "MIT",
       "development": false,
       "installed": true,

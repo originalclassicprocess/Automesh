@@ -32,7 +32,7 @@ export function createPendingDeviceBrowser(options: {
     catch (error) { vault.close(); throw error; }
   }
   return Object.freeze({
-    create: (label: string, password: string) => remember(createPendingDeviceVault(label, password, { records, environment, guard })),
+    create: (label: string, password: string, identityVersion: 1 | 2 = 2) => remember(createPendingDeviceVault(label, password, { records, environment, guard, identityVersion })),
     open: (deviceId: string, password: string) => remember(openPendingDeviceVault(deviceId, password, { records, environment, guard })),
     close() { closed = true; for (const session of sessions) session.close(); sessions.clear(); records.close(); }
   });

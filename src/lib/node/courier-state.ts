@@ -1,3 +1,4 @@
+import { isIdentityPublicKeyHex, isIdentitySignatureHex, isKemPublicKeyHex } from "../identity/profile";
 import { digest, uuid } from '$lib/groups/protocol';
 import type { GroupNodeReference } from '$lib/groups/GroupController';
 import {validateQueueSource,type DeliverySource,type CourierBundle,type CourierJob,type CourierKey} from './courier-crypto';
@@ -46,14 +47,14 @@ export function restoreCourierState(value: unknown): CourierState {
       !Array.isArray(s.pending) || s.pending.length > 100 || !Array.isArray(s.acks) || s.acks.length > 2000 ||
       !s.bundles || !s.used || Object.keys(s.bundles).length > 50 || Object.keys(s.bundles).some(id => !isValidAccountId(id)) ||
       Object.keys(s.used).length > 4096 || Object.entries(s.used).some(([id, expiry]) => !/^[a-f0-9]{32}$/.test(id) || !Number.isSafeInteger(expiry)) ||
-      s.keys.some(k => !/^[a-f0-9]{32}$/.test(k.id) || !/^04[a-f0-9]{128}$/.test(k.publicKey) ||
+      s.keys.some(k => !/^[a-f0-9]{32}$/.test(k.id) || !isKemPublicKeyHex(k.publicKey) ||
         !/^[A-Za-z0-9_-]{43}$/.test(k.privateKey) || !isValidAccountId(k.peer) || !Number.isSafeInteger(k.expiresAt)) ||
       s.pending.some(j => !j?.body || !courierId(j.body.id) || !isValidAccountId(j.body.from) || !isValidAccountId(j.body.to) ||
         !isValidAccountId(j.body.courier) || !Number.isSafeInteger(j.body.expiresAt) || typeof j.body.packet !== 'string' ||
         j.body.packet.length > COURIER_MAX_PACKET || !/^[A-Za-z0-9_-]+$/.test(j.body.packet) ||
-        !/^04[a-f0-9]{128}$/.test(j.publicKey) || !/^[a-f0-9]{128}$/.test(j.signature)) ||
+        !isIdentityPublicKeyHex(j.publicKey) || !isIdentitySignatureHex(j.signature)) ||
       s.acks.some(a => !courierId(a.id) || !isValidAccountId(a.sender) || !/^[a-f0-9]{64}$/.test(a.digest) ||
-        typeof a.receipt !== 'string' || a.receipt.length > 2048 || !Number.isSafeInteger(a.expiresAt))) throw new Error('invalid_courier_state');
+        typeof a.receipt !== 'string' || a.receipt.length > 16384 || !Number.isSafeInteger(a.expiresAt))) throw new Error('invalid_courier_state');
   if (s.groupJobs !== undefined) {
     if (!s.groupJobs || typeof s.groupJobs !== 'object' || Array.isArray(s.groupJobs) || Object.keys(s.groupJobs).length > 100 ||
         Object.values(s.groupJobs).some(ref => !validGroupRef(ref))) throw Error('invalid_group_node_jobs');

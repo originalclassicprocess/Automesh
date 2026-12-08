@@ -93,7 +93,7 @@ export function normalizeMessageDetails(raw: unknown): MessageDetails | null {
     const radio = value.radioContact as Record<string, unknown>;
     if (!radio || typeof radio !== 'object' || Array.isArray(radio) ||
         Object.keys(radio).some(key => key !== 'invite' && key !== 'replyTo') ||
-        typeof radio.invite !== 'string' || !radio.invite.startsWith('mesh-radio-contact1:') || radio.invite.length > 2400 ||
+        typeof radio.invite !== 'string' || !radio.invite.startsWith('mesh-radio-contact1:') || radio.invite.length > 20000 ||
         (radio.replyTo !== undefined && (typeof radio.replyTo !== 'string' || !/^[a-f0-9]{32}$/.test(radio.replyTo)))) return null;
     result.radioContact = { invite: radio.invite, ...(radio.replyTo ? { replyTo: radio.replyTo as string } : {}) };
   }

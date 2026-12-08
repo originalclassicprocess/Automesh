@@ -2,7 +2,7 @@ import { normalizeLocalChatData, openSealedChatData, openSealedFileData, snapsho
 import { dataOnlyChatData } from '../backup/data-backup';
 import { MAX_FULL_BACKUP_BYTES, referencedBackupFiles, type BackupProfile } from '../backup/full-backup';
 import { emptySessionChats, restoreChats, type ChatEntry, type SessionChats } from '../chat/session-chats';
-import { canonicalJson } from '../core/canonical';
+import { canonicalJson as boundedCanonicalJson } from '../core/canonical';
 import {isLibraryFileId,libraryFileId}from'../chat/media-library';
 
 export const HISTORY_MAX_BYTES = MAX_FULL_BACKUP_BYTES;
@@ -111,3 +111,5 @@ export function mergeHistory(previous: LocalChatData | null, profile: BackupProf
   }
   return boundedHistory(next);
 }
+
+function canonicalJson(value: unknown) { return boundedCanonicalJson(value, 512 * 1024); }

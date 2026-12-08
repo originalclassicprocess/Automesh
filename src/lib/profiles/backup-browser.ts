@@ -1,4 +1,5 @@
 import { accountFromMnemonic } from '../application/account';
+import { decodeAccountAddress } from '../addressing/bech32m.js';
 import { openBrowserProfileBundle } from './browser';
 import type { ProfileRegistry } from '../core/profiles';
 
@@ -6,7 +7,7 @@ import type { ProfileRegistry } from '../core/profiles';
 // omit a corrupt registry: exporting a seed-only file would lose profile metadata.
 export async function readProfilesForBackup(seed: Uint8Array, accountId: string,
   isCurrent: () => boolean, factory?: IDBFactory): Promise<ProfileRegistry | undefined> {
-  const account = await accountFromMnemonic(new TextDecoder('utf-8', { fatal: true }).decode(seed));
+  const account = await accountFromMnemonic(new TextDecoder('utf-8', { fatal: true }).decode(seed), decodeAccountAddress(accountId)?.version ?? 1);
   let bundle: Awaited<ReturnType<typeof openBrowserProfileBundle>> | undefined;
   try {
     if (!isCurrent() || account.accountId !== accountId) throw new Error('profile_session_changed');
