@@ -28,7 +28,7 @@ try{
       const phrases=['abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about',
         'legal winner thank year wave sausage worth useful legal winner thank yellow',
         'letter advice cage absurd amount doctor acoustic avoid letter advice cage above'];
-      const accounts=await Promise.all(phrases.map(accountFromMnemonic)),states=[[],[],[]],files=[new Map(),new Map(),new Map()],controllers=[];
+      const accounts=await Promise.all(phrases.map(phrase=>accountFromMnemonic(phrase,1))),states=[[],[],[]],files=[new Map(),new Map(),new Map()],controllers=[];
       let direct=true;
       for(const [index,account]of accounts.entries())controllers.push(new GroupController({self:account.accountId,identity:account.provider,
         active:()=>true,contact:()=>true,allowed:()=>true,nodeEnabled:()=>true,rooms:()=>states[index],
@@ -49,7 +49,7 @@ try{
       await controllers[0].updateSettings(group,'Пакет действий — новое название','');
       const room=states[0][0];room.entries=room.entries.map(entry=>entry.id===text?{...entry,receivedBy:[accounts[1].accountId],receipts:entry.receipts?.filter(r=>r.by===accounts[1].accountId)}:
         {...entry,fileReceivedBy:[],nodeFileStatus:Object.fromEntries(accounts.slice(1).map(a=>[a.accountId,'canceled']))});
-      const account=accounts[0];await saveVault(new TextEncoder().encode(phrases[0]),password,createIdentityMetadata(),true);
+      const account=accounts[0];await saveVault(new TextEncoder().encode(phrases[0]),password,createIdentityMetadata(1),true);
       await saveLocalSessionData(await deriveChatStoreKey(account.identitySeed,account.accountId),account.accountId,{
         selfNickname:'Контроль',autoLockMinutes:0,autoReceiveFilesEnabled:false,readReceiptsEnabled:false,peerReadPreferences:{},declaredNames:{},peerPublicKeys:{},
         aliases:Object.fromEntries(accounts.slice(1).map((a,i)=>[a.accountId,'Участник '+(i+1)])),

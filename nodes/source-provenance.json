@@ -1,6 +1,6 @@
 {
   "repository": "originalclassicprocess/automesh-nodes",
-  "commit": "f40995455da8ed0a6ab2fea7cbf0489a7efc06b0",
+  "commit": "0c3edc0648ad75b5675756d5b3e136546e27dcf1",
   "version": "0.5.0",
   "files": [
     {
@@ -21,7 +21,7 @@
     },
     {
       "path": ".github/workflows/ci.yml",
-      "sha256": "67e37efbe4e4122d192000ad2dfc89e94696031bf38e03c9e49c70d3e6980317"
+      "sha256": "d36851fd61bf2fa3e796bacc82fd1cb6cd46d743a184c4efcfed14848f1e4bb7"
     },
     {
       "path": ".github/workflows/preview-build.yml",
@@ -300,6 +300,10 @@
       "sha256": "a03e608b8956be7a866c7fb6962b846d4d529351ec58551f47be647ecfd0ab58"
     },
     {
+      "path": "docs/RELEASE_0_5_0.md",
+      "sha256": "00e5a0160ca0e75b4d7e5030038625112f1530b801a457c2d1bcdcb75c9a9699"
+    },
+    {
       "path": "docs/SERVER_NODE.md",
       "sha256": "a674fabcb38051e240bd998b39efd65283a3a6fe1d9703fe2a903d67eeaeac85"
     },
@@ -321,11 +325,11 @@
     },
     {
       "path": "package-lock.json",
-      "sha256": "8f0abf79cde25cb313cdf53e5823ba7a2844db598110d75705c6f66982cea2ab"
+      "sha256": "2fd30dc2e64cca02bd8cc0e0512b3e688a5e767215fde314bfc8368c54d484c1"
     },
     {
       "path": "package.json",
-      "sha256": "95effa8774907107ea6c6ccb7370b45fc611586cd95423bc0aafea6e022685c0"
+      "sha256": "5ee209317c7f8a0d2ab3b9eea2660802f9dda3c55fbdd0d1fe07f5e9984cfd4f"
     },
     {
       "path": "packages/deployment/src/defaults.js",

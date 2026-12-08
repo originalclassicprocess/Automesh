@@ -16,15 +16,15 @@ try{
   try{
    const context=await browser.newContext({locale:'ru-RU',viewport:{width,height:950},isMobile:width<500,hasTouch:true});
    await context.routeWebSocket('**/*',socket=>socket.close());await context.route('**/*',route=>new URL(route.request().url()).origin===origin?route.continue():route.abort());
-   const page=await context.newPage(),errors=[];page.setDefaultTimeout(15000);page.on('pageerror',e=>errors.push(e.message));
-   await page.goto(origin);await page.getByRole('button',{name:'Русский',exact:true}).click();
+   const page=await context.newPage(),errors=[];page.setDefaultTimeout(15000);page.on('pageerror',e=>{errors.push(e.message);console.error('Browser error: '+e.message);});
+   await page.goto(origin);try{await page.getByRole('button',{name:'Русский',exact:true}).click();}catch(error){await page.screenshot({path:resolve(output,engine.name()+'-startup.png')});console.error(JSON.stringify({startup:await page.locator('body').innerText(),errors}));throw error;}
    const password='Synthetic-audio-voice-fixture';
    const expected=await page.evaluate(async password=>{
     const {accountFromMnemonic}=await import('/src/lib/application/account.ts');const {saveVault}=await import('/src/lib/vault/vault.ts');const {createIdentityMetadata}=await import('/src/lib/identity/metadata.ts');
     const {deriveChatStoreKey,saveLocalSessionData,normalizeLocalChatData}=await import('/src/lib/chat/local-store.ts');const {sha256Hex}=await import('/src/lib/chat/file-transfer.ts');
     const {GroupController}=await import('/src/lib/groups/GroupController.ts');const {restoreGroups}=await import('/src/lib/groups/storage.ts');const {groupFileStorageId}=await import('/src/lib/groups/attachments.ts');
-    const phrases=['abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about','legal winner thank year wave sausage worth useful legal winner thank yellow'];
-    const accounts=await Promise.all(phrases.map(accountFromMnemonic)),states=[[],[]],files=[new Map(),new Map()],controllers=[];let direct=true;
+    const phrases=[Array(23).fill('abandon').join(' ')+' art','legal winner thank year wave sausage worth useful legal winner thank year wave sausage worth useful legal winner thank year wave sausage worth title'];
+    const accounts=await Promise.all(phrases.map(phrase=>accountFromMnemonic(phrase,2))),states=[[],[]],files=[new Map(),new Map()],controllers=[];let direct=true;
     for(const [index,a] of accounts.entries())controllers.push(new GroupController({self:a.accountId,identity:a.provider,active:()=>true,contact:()=>true,allowed:()=>true,rooms:()=>states[index],
       save:async(r,file)=>{states[index]=restoreGroups(structuredClone(r));if(file)files[index].set(groupFileStorageId(file.group,file.hash),file.bytes.slice());},files:{read:async(g,h)=>files[index].get(groupFileStorageId(g,h))?.slice()??null,write:async()=>{}},
       transport:{ready:()=>direct,send:async(_peer,f)=>{if(direct)queueMicrotask(()=>void controllers[1-index].receive(a.accountId,f));}}}));
@@ -41,7 +41,7 @@ try{
       {id:voiceId,from:peer,direction:'incoming',timestamp:Date.now()-1000,text:'',fileStatus:'ready',details:{voice},file:{id:voiceId,name:'voice-2026-12-04T00-01.wav',mime:'audio/wav',size:wav.length,sha256:hash,details:{voice}}}];
     const data=normalizeLocalChatData({selfNickname:'Fixture sender',autoLockMinutes:0,seedBackupVerified:true,autoReceiveFilesEnabled:true,aliases:{[peer]:'Fixture friend'},experimentalGroups:states[0],chats:{order:[peer],byPeer:{[peer]:{contact:'accepted',messages}}}});
     const stored=new Map([...files[0],[peer+':'+music,wav.slice()],[peer+':'+voiceId,wav.slice()]]);
-    await saveVault(new TextEncoder().encode(phrases[0]),password,createIdentityMetadata(),true);await saveLocalSessionData(await deriveChatStoreKey(owner.identitySeed,owner.accountId),owner.accountId,data,stored);
+    await saveVault(new TextEncoder().encode(phrases[0]),password,createIdentityMetadata(2),true);await saveLocalSessionData(await deriveChatStoreKey(owner.identitySeed,owner.accountId),owner.accountId,data,stored);
     controllers.forEach(c=>c.close());accounts.forEach(a=>{a.identitySeed.fill(0);a.provider.dispose();});return {peer,group,groupMusic,groupVoice,voiceId};
    },password);
    await page.reload();await page.getByLabel('Пароль',{exact:true}).fill(password);await page.getByRole('button',{name:'Войти',exact:true}).click();
