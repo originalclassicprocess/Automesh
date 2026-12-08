@@ -5,6 +5,7 @@
   import ChatAttachments from './ChatAttachments.svelte';
   import HelpInfo from '$lib/application/HelpInfo.svelte';
   import Avatar from './Avatar.svelte';
+  import ProtectionProfile from '$lib/identity/ProtectionProfile.svelte';
   import ProfileLinks from './ProfileLinks.svelte';
   import type { ProfileLink } from './profile-links';
   import ContactShare from './ContactShare.svelte';
@@ -14,8 +15,8 @@
   import type { AvatarCrop } from './avatar-crop';
   let { accountId, nickname, alias, qr, copied, blocked, hasChat, messages, urls, errors,
     copy, rename, toggleBlock, openChat, openMessage, preview, canOpen, self = false, editOwn, share, sharing = false,
-    links = [], saveLinks, photo = '', photoBusy = false, photoError = '', changePhoto, contactUrl = '',openLibrary,accountActions,radioActions }:
-    { accountId: string; nickname: string; alias: string; qr: string; copied: boolean;
+    links = [], saveLinks, photo = '', photoBusy = false, photoError = '', changePhoto, contactUrl = '',openLibrary,accountActions,radioActions,protectionSession }:
+    { protectionSession?:{self:string;connected:boolean};accountId: string; nickname: string; alias: string; qr: string; copied: boolean;
       blocked: boolean; hasChat: boolean; messages: ChatEntry[]; urls: Record<string, string>; errors: Record<string, boolean>;
       copy: () => void; rename: (name: string) => boolean; toggleBlock: () => void;
       openChat: () => void; openMessage: (id: string) => void;
@@ -33,6 +34,7 @@
       {#if !self}<button onclick={() => { draft = alias; editing = !editing; }} aria-expanded={editing}>{$i18n.text("Переименовать")}</button>{/if}
     </div>
   </header>
+  <ProtectionProfile address={accountId} session={protectionSession}/>
   {#if editing}
     <form onsubmit={event => { event.preventDefault(); if (rename(draft)) editing = false; }}>
       <input bind:value={draft} maxlength="32" placeholder={$i18n.text("Имя только у вас")} aria-label={$i18n.text("Имя контакта")} />

@@ -32,6 +32,7 @@ import type { FileOffer } from '$lib/chat/file-transfer';
 import {readQueueSnapshot,type QueueSnapshot} from './queue-quota';
 import type {QueueCleanup} from './queue-cleanup';
 import { base64 } from './offline-crypto';
+import {rebindCourierState,verifyNodeKeyTransition,upgradedDeliverySource,verifyDeliverySourceKey} from './key-upgrade';
 import {isFreshIncoming,notifyCommittedIncoming,type CommittedIncomingListener} from '$lib/chat/committed-incoming';
 import { emptyDeliveryDiagnostics, deliveryFailure, type DeliveryDiagnostics } from './delivery-diagnostics';
 export type CourierDelivery = { from: string; job: CourierJob; hop: CourierHop };
@@ -40,7 +41,7 @@ export type CourierReply = ((id: string, receipt: string) => unknown) & {
   pull?: boolean;
   chunk?(request: import('./offline-crypto').Signed<{ protocol: string; from: string; to: string; id: string; index: number; requestId: string; expiresAt: number }>, signal: AbortSignal): Promise<Uint8Array>;
 };
-export type CourierStatus = { connection: 'idle' | 'checking' | 'connected' | 'offline'; relay: string; lan?: string; stored: number; keyStocks?:Record<string,RemoteKeyStock>;queue?:QueueSnapshot;cleanup?:QueueCleanup };
+export type CourierStatus = { connection: 'idle' | 'checking' | 'connected' | 'offline'; relay: string; lan?: string; stored: number;identityUpgradePending?:boolean; keyStocks?:Record<string,RemoteKeyStock>;queue?:QueueSnapshot;cleanup?:QueueCleanup };
 export const idleCourierStatus = (): CourierStatus => ({ connection: 'idle', relay: 'disabled', stored: 0 });
 const keyLookupIssue=(error:unknown):DeliveryIssue=>error instanceof Error&&['prekeys_unavailable','prekey_capacity'].includes(error.message)?'keys_exhausted':'keys_source_unavailable';
 const GROUP_FILE_PREFIX = '\u0000automesh-group-file-v1:';
@@ -80,6 +81,7 @@ type Port = { address: string; identity: IdentityProvider; state(): CourierState
   usage?(bytes:number,files:number):void;
   delivery(peer: string, id: string, status: 'queued' | 'stored' | 'delivered'): void;
   publish(peer: string, bundle: CourierBundle): Promise<void>; error(message: string): void; signalingRoutes?(): string[];
+  keyUpgraded?():void;
   approvedKeySource?(source:KeySource):boolean;
   status?(value: CourierStatus): void; diagnostics?(value: DeliveryDiagnostics): void; request?: typeof signedNodeRequest; lanOnly?(): boolean; files?: CourierFileIO };
 export class CourierController {
@@ -170,6 +172,7 @@ export class CourierController {
     return result;
   }
   private async requestAt(node:KeySource,path:string,value:unknown,optional=false):Promise<any>{
+    await verifyDeliverySourceKey(node as DeliverySource);this.current();
     this.current(); const timeout = new AbortController();
     requireNodeNetwork(node.url, this.port.lanOnly?.());
     const abort = () => timeout.abort(); this.abort.signal.addEventListener('abort', abort, { once: true });
@@ -180,7 +183,7 @@ export class CourierController {
     } finally { clearTimeout(timer); this.abort.signal.removeEventListener('abort', abort); }
   }
   private report(connection: CourierStatus['connection'], relay = this.health.relay, lan = this.health.lan) {
-    this.health = { connection, relay, lan, keyStocks:{...this.keyStocks},queue:this.health.queue,cleanup:this.health.cleanup, stored: this.port.state().pending.filter(j => this.uploaded.has(j.body.id)).length };
+    this.health = { connection, relay, lan,identityUpgradePending:this.health.identityUpgradePending,keyStocks:{...this.keyStocks},queue:this.health.queue,cleanup:this.health.cleanup, stored: this.port.state().pending.filter(j => this.uploaded.has(j.body.id)).length };
     this.port.status?.(this.health);
   }
   start() { if (this.started) return; this.started = true; this.wake(); }
@@ -205,8 +208,25 @@ export class CourierController {
       if (this.active) this.timer = setTimeout(() => void this.tick(), Math.max(this.requested ? 50 : 5000, this.retryAfter - Date.now()));
     }
   }
+  private async adoptNodeKey(status:any){
+    const node=this.port.state().node;if(!node||status.address===node.address)return;
+    const transition=await verifyNodeKeyTransition(status.identityTransition,{nodeId:node.nodeId,oldAddress:node.address});this.current();
+    if(transition.address!==status.address)throw Error('node_key_transition_invalid');
+    // Rotation is only committed by an empty node. First consume retained
+    // terminal receipts so a delivered object is never uploaded a second time.
+    await this.pollReceipts();await this.pollOutcomes();await this.sharedOutbox?.reconcileKeyUpgrade();
+    const previous=this.port.state(),next=await rebindCourierState(previous,transition.address,this.port.identity);this.current();
+    this.update(next);
+    try{await this.persist();}catch(error){if(this.active)this.update(previous);throw error;}
+    this.uploaded.clear();this.syncedRoutes.clear();this.prekeysChecked.clear();this.prekeysRevoked.clear();this.prekeysRevokeChecked.clear();
+    this.outboxCursor='';this.outboxScanAt=0;this.port.error('');
+    this.port.keyUpgraded?.();
+  }
   configure(node: NonNullable<CourierState['node']>, enabled: boolean) { return this.serial(async () => {
-    const s = this.port.state();
+    let s = this.port.state();
+    if(s.node?.url===node.url&&s.node.nodeId===node.nodeId&&s.node.address!==node.address){
+      await this.adoptNodeKey(await this.request('/outbox/status',{}));s=this.port.state();
+    }
     if ((s.pending.length||s.sharedQueue?.pending.length) && s.node?.address !== node.address) throw new Error('courier_change_pending');
     // Temporarily use the proposed endpoint; revert on failure, never lose reserved jobs.
     this.update({ ...s, node });
@@ -487,11 +507,12 @@ export class CourierController {
     const downloading = new Set<string>();
     await this.downloadFiles(downloading);
     if (!this.port.state().node) { this.report('idle', 'disabled'); return; }
-    const health = await this.request('/outbox/status', {}).then(status => {
-      if (status.address !== this.port.state().node?.address) throw new Error('courier_identity_changed');
+    const health = await this.request('/outbox/status', {}).then(async status => {
+      await this.adoptNodeKey(status);
       return status;
     });
     this.health.queue=readQueueSnapshot(health);
+    this.health.identityUpgradePending=health.identityUpgradePending===true;
     if(health.groupStateProtocol==='automesh-group-state-v1'&&this.groupStateSync){
       try{await this.groupStateSync.poll(this.port.state().node!,this.port.state().enabled);}catch(error){this.current();this.trace({failure:deliveryFailure(error)});}
     }
@@ -867,11 +888,12 @@ export class CourierController {
       const task=(async()=>{
         const result=await this.requestAt(source,'/receive/list',{cursor:previous?.cursor??'',grant:source.grant},true);this.current();
         if(result.protocol!=='automesh-inbox-v1'||!Array.isArray(result.deliveries)||result.deliveries.length>8||typeof result.cursor!=='string'||result.cursor!==''&&!/^[a-f0-9]{32}$/.test(result.cursor))throw Error('invalid_courier_inbox');
+        const effective=await upgradedDeliverySource(source,result);this.current();
         let rejected=0,reason='',retryPage=false;
         for(const data of result.deliveries){
           try{
-            if(data?.from!==source.address||data.job?.body?.from!==source.grant.body.from)throw Error('courier_identity_changed');
-            await this.receive(data,this.httpReply(source));
+            if(data?.from!==effective.address||data.job?.body?.from!==source.grant.body.from)throw Error('courier_identity_changed');
+            await this.receive(data,this.httpReply(effective));
           }catch(error){
             this.current(); rejected++; reason ||= deliveryFailure(error);
             if (!(error instanceof Error && error.message === 'group_node_not_saved')) retryPage=true;
@@ -903,9 +925,10 @@ export class CourierController {
         if(this.groupStateSync)await this.groupStateSync.poll(source).catch(()=>{});
         const result=await this.requestAt(source,'/group-inbox/list',{cursor:previous?.cursor??''},true);this.current();
         if(result.protocol!=='automesh-inbox-v1'||!Array.isArray(result.deliveries)||result.deliveries.length>8||typeof result.cursor!=='string'||result.cursor!==''&&!/^[a-f0-9]{32}$/.test(result.cursor))throw Error('invalid_group_queue_status');
+        const effective=await upgradedDeliverySource(source,result);this.current();
         for(const data of result.deliveries){
-          if(data?.from!==source.address||!data.job?.body?.shared)throw Error('invalid_group_batch');
-          try{await this.receive(data,this.httpReply(source));}catch(error){this.current();if(!(error instanceof Error&&error.message==='group_node_not_saved'))throw error;}
+          if(data?.from!==effective.address||!data.job?.body?.shared)throw Error('invalid_group_batch');
+          try{await this.receive(data,this.httpReply(effective));}catch(error){this.current();if(!(error instanceof Error&&error.message==='group_node_not_saved'))throw error;}
         }
         if(result.groupReceiptProtocol==='automesh-group-receipts-v1'){
           const posts=[...this.port.groups!.shared!.posts(true)].filter(post=>post.seal.body.expiresAt>Date.now()&&

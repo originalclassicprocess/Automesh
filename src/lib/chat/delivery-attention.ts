@@ -4,6 +4,7 @@ import {activeNodeTransfer,effectiveDeliveryIssue} from './node-transfer';
 import { messageStatus } from './message-presentation';
 export type DeliveryAttention = {count:number;label:string;detail:string;tone:'waiting'|'action'|'danger'|'success'|'radio-waiting'};
 const labels:Record<DeliveryIssue,string>={
+  node_key_upgrading:'Нода обновляет ключ',
   contact_connecting:'Устанавливаем защищённую связь',
   direct_unavailable:'Нет прямой связи',direct_receipt_timeout:'Нет подтверждения',contact_pending:'Ждём принятия',
   node_not_configured:'Нет ноды',node_sending_disabled:'Нода выключена',keys_missing:'Ждём ключи',keys_expired:'Ждём новые ключи',keys_exhausted:'Ключи закончились',

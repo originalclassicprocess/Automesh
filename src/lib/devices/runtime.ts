@@ -42,7 +42,7 @@ export async function openDeviceRuntime(options: DeviceRuntimeOptions) {
   const ownerPolicy = options.chat ? createLiveOwnerPolicy({ owner: options.owner, device: options.device, signer: options.identity, chat: options.chat, store: options.store, guard, allowed: known }) : null;
   const authorities = () => Object.fromEntries([options.owner, ...options.contacts(), ...policies.keys()].map(owner => [owner,
     (policies.get(owner)?.record.body as unknown as MembershipBody)?.directory ?? options.authority]));
-  const directory = createDirectoryClient({ device: options.device, identity: options.identity, guard, authorities });
+  const directory = createDirectoryClient({ device: options.device, identity: options.identity, guard, authorities,trustedAuthority:options.authority });
   const request = (authority: DirectoryAuthority, path: string, body: unknown) => {
     guard(); requireNodeNetwork(authority.url, options.lanOnly?.() === true); return directory.request(authority, path, body);
   };

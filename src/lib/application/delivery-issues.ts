@@ -1,5 +1,6 @@
 // Local allowlisted reasons only. Never display arbitrary server/error text.
 export const deliveryIssues = {
+  node_key_upgrading:['Нода обновляет ключ','Прежняя очередь продолжает доставляться. Новые отправки сохранены в приложении и продолжатся после обновления ключа.'],
   contact_connecting: ['Устанавливаем защищённую связь', 'Запрос сохранён в приложении. Доставка собеседнику ещё не подтверждена.'],
   direct_unavailable: ['Ждём соединения', 'Прямой канал не принял сообщение. Повторяем попытку; при доступных ключах используем ноду.'],
   direct_receipt_timeout: ['Ждём подтверждения', 'Прямой канал не подтвердил получение вовремя. Повторяем тот же ID, при возможности — через ноду.'],
@@ -31,7 +32,7 @@ const actionIssues=new Set<DeliveryIssue>(['node_denied','node_full','node_files
 // source, unlike a temporary timeout, needs inspection rather than mere waiting.
 export const deliveryNeedsAction=(code:DeliveryIssue,error?:unknown)=>actionIssues.has(code)||code==='keys_source_unavailable'&&typeof error==='string'&&
   ['prekey_denied','invalid_prekey','invalid_prekey_allocation','prekey_already_used','prekey_source_not_approved'].includes(error);
-const errorCodes = ['invalid_node_request','invalid_courier_inventory','invalid_recipient_grant','primary_disabled','primary_policy_invalid','primary_session_changed','not_member','unauthorized','sender_not_allowed',
+const errorCodes = ['node_key_upgrade_pending','node_key_transition_invalid','invalid_node_request','invalid_courier_inventory','invalid_recipient_grant','primary_disabled','primary_policy_invalid','primary_session_changed','not_member','unauthorized','sender_not_allowed',
   'prekey_denied','prekey_capacity','prekeys_unavailable','invalid_prekey','invalid_prekey_allocation','prekey_already_used','prekey_source_not_approved','courier_prekey_limit',
   'not_owner','device_denied','rate_limit','too_many_challenges','mailbox_full','member_limit','sender_limit','internet_disabled',
   'courier_not_saved','offline_not_saved','invalid_challenge','invalid_courier_store','invalid_courier_receipt','invalid_courier_receipts',
@@ -63,6 +64,8 @@ export function deliveryIssueText(code: DeliveryIssue, error?: unknown): string 
 export function deliveryIssueForError(error: unknown, fallback: DeliveryIssue): DeliveryIssue {
   const code = error instanceof Error ? error.message : '';
   if (isDeliveryIssue(code)) return code;
+  if(code==='node_key_upgrade_pending')return 'node_key_upgrading';
+  if(code==='node_key_transition_invalid')return 'node_denied';
   if (error instanceof Error && ['AbortError','TimeoutError'].includes(error.name)) return 'node_timeout';
   if (['not_member','unauthorized','device_denied','sender_not_allowed','not_owner'].includes(code)) return 'node_denied';
   if (['mailbox_full','member_limit','sender_limit'].includes(code)) return 'node_full';

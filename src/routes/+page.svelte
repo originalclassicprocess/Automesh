@@ -125,7 +125,7 @@ import { captureDeviceHistory } from '$lib/devices/history-data';
 import { clearDeviceHistory } from '$lib/devices/history-store';
 import NewDevice from '$lib/devices/NewDevice.svelte';
 import { openBrowserOwnerDevicesWithKey, deriveOwnerDeviceKey, clearOwnerDeviceStorage } from '$lib/devices/owner-browser';
-import { requireDeviceAuthority, deviceStartupFailure, deviceNodeCandidate } from '$lib/devices/startup';
+import { acceptDeviceAuthorityTransition, deviceStartupFailure, deviceNodeCandidate } from '$lib/devices/startup';
 import { deviceDeliveryExplanation, reconcileRootOnlyOutbox, requirePolicyProgress } from '$lib/devices/delivery-plan';
 import { installDeviceDiscovery } from '$lib/devices/discovery';
 import { deviceCopyKinds, deviceCopyJobs, withoutDeviceCopy } from '$lib/devices/replication';
@@ -5388,7 +5388,7 @@ async function startDevices(nextChat: ChatService, generation: number, attempt: 
       const info = await inspectHomeNode(node.url, timeout.signal); guard();
       if (info.nodeId !== node.nodeId || !info.deviceDirectory) throw new Error('device_node_changed');
       authority = { url: node.url, nodeId: node.nodeId, publicKey: info.deviceDirectory.publicKey };
-      requireDeviceAuthority(deviceSettings.authority, authority);
+      await acceptDeviceAuthorityTransition(deviceSettings.authority, authority, info.identityTransition);guard();
     } catch (error) { guard(); const failure = deviceStartupFailure(error); deviceErrorCode = failure.code; deviceStatus = failure.message + ' Доступен прямой режим; прежняя привязка сохранена.'; }
     const options = { owner, device: owner, identity: signer, key: historyKey, store,
       settings: () => deviceSettings, save: async settings => {
@@ -5467,7 +5467,7 @@ async function setupDeviceNode(text: string, code: string): Promise<void> {
   const signal = AbortSignal.timeout(15000), info = await inspectHomeNode(input.url, signal); guard();
   if (input.nodeId && input.nodeId !== info.nodeId || !info.deviceDirectory) throw new Error('device_node_changed');
   const authority = { url: input.url, nodeId: info.nodeId, publicKey: info.deviceDirectory.publicKey };
-  requireDeviceAuthority(deviceSettings.authority, authority);
+  await acceptDeviceAuthorityTransition(deviceSettings.authority, authority, info.identityTransition);
   const pairCode = (input.code || code).replace(/[\s-]/g, '').toLowerCase();
   if (pairCode) await signedNodeRequest(input.url, info.nodeId, signer, owner, info.multiMailbox ? '/node/join' : '/node/pair', { code: pairCode }, signal);
   else await signedNodeRequest(input.url, info.nodeId, signer, owner, '/mailbox/status', {}, signal);
@@ -5758,6 +5758,14 @@ async function initializeChat() {
     offlineDelivery = worker;
     nextChat.onOfflineBundle((peer, value) => worker.accept(peer, value));
     const courier = new CourierController({ address, identity, lanOnly: () => networkSettings.internetEnabled === false,
+      keyUpgraded:()=>{
+        notificationController?.nodeChanged();
+        const generation=authGeneration,owner=address;
+        void retryDevices(true).catch(error=>{if(generation===authGeneration&&owner===address&&screen==='account'){
+          const failure=deviceStartupFailure(error);deviceErrorCode=failure.code;deviceStatus=failure.message;
+        }});
+        for(const peer of sessionChats.order)if(sessionChats.byPeer[peer]?.connection==='connected')publishDeliveryKeys(peer,true);
+      },
       groups:{
         recovery:{prepare:()=>groups.prepareRecovery(),records:()=>groups.recoveryRecords(),receive:value=>groups.receiveRecovery(value),replay:()=>groups.replayRecovery()},
         shared:{posts:includeStopped=>groups.sharedNodePosts(includeStopped),eligible:ref=>groups.canStoreShared(ref),
@@ -7203,6 +7211,7 @@ async function changePassword(): Promise<void> {
     <button onclick={backWithinApp}>{$i18n.text("← Назад")}</button>
     {#key peerCardAddress}
       <ContactCard links={peerLinks[peerCardAddress] ?? []} accountId={peerCardAddress}
+        protectionSession={{self:address,connected:sessionChats.byPeer[peerCardAddress]?.connection==='connected'}}
         nickname={activeGroup?.profiles?.[peerCardAddress]?.nickname ?? declaredNames[peerCardAddress] ?? ''} alias={aliases[peerCardAddress] ?? ''}
         photo={contactPhoto(peerCardAddress)}
         qr={peerQr} copied={copiedContactId === peerCardAddress} blocked={sessionChats.byPeer[peerCardAddress]?.contact === 'blocked'}

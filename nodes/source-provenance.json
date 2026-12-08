@@ -1,7 +1,7 @@
 {
   "repository": "originalclassicprocess/automesh-nodes",
-  "commit": "491b4ebb648bef8ca6b24524318f0fcdb6edd6d8",
-  "version": "0.5.0",
+  "commit": "e18c56ad84fd8f9bc4f57ce17f686c8414614ac5",
+  "version": "0.5.1",
   "files": [
     {
       "path": ".github/CODEOWNERS",
@@ -21,7 +21,7 @@
     },
     {
       "path": ".github/workflows/ci.yml",
-      "sha256": "d36851fd61bf2fa3e796bacc82fd1cb6cd46d743a184c4efcfed14848f1e4bb7"
+      "sha256": "162216f14049d26c916745cc4864118ca52c29765b6c418003688238b9dd8727"
     },
     {
       "path": ".github/workflows/preview-build.yml",
@@ -29,7 +29,7 @@
     },
     {
       "path": ".github/workflows/release.yml",
-      "sha256": "6ce82e105b2e86d82c2a6e86165e045a9dd360d75dcd6c6fd62e3df5892a30ff"
+      "sha256": "ee6ed461f09a46ab8dd312b8463543658929a458c4af9aacfa77bbfa89880fb8"
     },
     {
       "path": ".gitignore",
@@ -37,11 +37,11 @@
     },
     {
       "path": "CHANGELOG.md",
-      "sha256": "e287e17708187db12f7a766f629c64365d6033ecf83a9e7e55fd18e63fa11287"
+      "sha256": "fba76713aabb0069934ad2bc11ea6441267d108ed72dad2105148e089d78b355"
     },
     {
       "path": "CONTRIBUTING.md",
-      "sha256": "2dece98ea0e8fc516582239b016877ed62f9f2c29eb73e44d79d509ddd81821f"
+      "sha256": "b3418346d3cd4e7db8c0208d03bd8a9ccf9b841ac0f5bc195c2bc0817c029145"
     },
     {
       "path": "HISTORY.md",
@@ -173,7 +173,7 @@
     },
     {
       "path": "adapters/windows/node-ui.ps1",
-      "sha256": "60f1f58345fa09ff7e3ad0a1dae702b67d3884f446cdb0f0f27d7fc7cb3b6ac4"
+      "sha256": "f4081d15854eb5bee8a1bb41b03f408ebd6ae139df0afc0829002e19c84f2246"
     },
     {
       "path": "adapters/windows/runner.js",
@@ -304,6 +304,10 @@
       "sha256": "00e5a0160ca0e75b4d7e5030038625112f1530b801a457c2d1bcdcb75c9a9699"
     },
     {
+      "path": "docs/RELEASE_0_5_1.md",
+      "sha256": "687975a6c12fe32968f368ca5e219e7713810e5c9f0bc18d3292ee672c1e15ab"
+    },
+    {
       "path": "docs/SERVER_NODE.md",
       "sha256": "a674fabcb38051e240bd998b39efd65283a3a6fe1d9703fe2a903d67eeaeac85"
     },
@@ -325,11 +329,11 @@
     },
     {
       "path": "package-lock.json",
-      "sha256": "2fd30dc2e64cca02bd8cc0e0512b3e688a5e767215fde314bfc8368c54d484c1"
+      "sha256": "05be83c98d5d030ee01c879403466eacf92019534556943dc03ba01e1c647965"
     },
     {
       "path": "package.json",
-      "sha256": "5ee209317c7f8a0d2ab3b9eea2660802f9dda3c55fbdd0d1fe07f5e9984cfd4f"
+      "sha256": "4621c3e9b724bc4ccb3a120253583153ab9de25f697fec377620bbf50bcd2714"
     },
     {
       "path": "packages/deployment/src/defaults.js",
@@ -388,6 +392,10 @@
       "sha256": "4baa5227cfbb39b1d0c2f99472d708723b645cef9d76991f7bf672f8877a5a03"
     },
     {
+      "path": "packages/protocol/src/node-key-transition.js",
+      "sha256": "30351e9c3d56e17c9adaf816acdd3c5901d1bfa190f97f41b0846870d480fe52"
+    },
+    {
       "path": "packages/protocol/src/node-proof-header.js",
       "sha256": "4a39a4873b53b264b4f8cdfda080e200f8fa2b5cc149e99307d32b07c79290cd"
     },
@@ -409,7 +417,7 @@
     },
     {
       "path": "packages/runtime/src/application.js",
-      "sha256": "715a1fd70cf4f8c51ad694ea8682dd60412165871846f26d9c4baba74e9e17de"
+      "sha256": "5e6fbb806a81098ecbe6414ae9c4f964af0d0f544e67dc96141d63e2a399b738"
     },
     {
       "path": "packages/runtime/src/attachments.js",
@@ -421,11 +429,11 @@
     },
     {
       "path": "packages/runtime/src/courier.js",
-      "sha256": "702f576b38e7dd742fe2f0e82cb826aea0fa7b3dbc39d77e24615c7ab2208bbc"
+      "sha256": "7358ee40b231a9ae193c6cf49119a998213d1e68ba7cbe90f582732a35f4eb99"
     },
     {
       "path": "packages/runtime/src/devices.js",
-      "sha256": "6395874e0a966402fc020b2ec4c36f608f641b16240d3a9aae6926c3a2d4f740"
+      "sha256": "9f10bacd6f31651488dc0878a412dcad5e1fd00394c3caadb587dd1c083c0e3a"
     },
     {
       "path": "packages/runtime/src/files.js",
@@ -458,6 +466,10 @@
     {
       "path": "packages/runtime/src/mailboxes.js",
       "sha256": "7779f57a2d58021ef5c3d718af71fcf7d8f0bd17c0df753ae92504f952d74172"
+    },
+    {
+      "path": "packages/runtime/src/node-key-store.js",
+      "sha256": "4deb07b7344fdb4bed4bada613553a0156f111a2e8252efbf70a44eb739bdd07"
     },
     {
       "path": "packages/runtime/src/notification-wakes.js",
@@ -604,6 +616,10 @@
       "sha256": "62296d12275b2f059c1c697371219f6e0c85dc1ab30adf125e5d7fbaaae219f6"
     },
     {
+      "path": "test/node-key-transition.test.mjs",
+      "sha256": "a38b0807f001f370771276435a5bf6700e702ad596c6b110d75f4afe24141e67"
+    },
+    {
       "path": "test/notification-wakes.test.mjs",
       "sha256": "16106efa8ff38483d11717e80e0c487b1ec6a82fa3ab9bf1a8655c1abda83fed"
     },
@@ -656,6 +672,10 @@
       "sha256": "6f8e54262a9e60c5801575924e2f999efa495451b96c3daae4273edbf5f599a2"
     },
     {
+      "path": "test/windows-key-transition.integration.mjs",
+      "sha256": "8423f16b1ad8077e978a09199755cf562d18f3301da8347dddcdac7119f48052"
+    },
+    {
       "path": "test/windows-network.test.mjs",
       "sha256": "455905208af50dfe6b3d07b63227aaf23a1e88306f9f4ecdc9876473417ad7ce"
     },
@@ -669,7 +689,7 @@
     },
     {
       "path": "ui/panel.mjs",
-      "sha256": "b53295b430787a959da853f684be676f4075e497d1b1762f572a031251a6f6ca"
+      "sha256": "51e61f72ab33e9e18aa82b4e8563a4b2125e8ee85e27bd7fce8628c788978e14"
     }
   ]
 }

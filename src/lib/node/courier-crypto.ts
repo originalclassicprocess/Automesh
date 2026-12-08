@@ -13,6 +13,7 @@ import {isValidAccountId} from '$lib/addressing/bech32m.js';
 import {validateRecipientGrant} from './recipient-inbox.js';
 import {importP256Private} from './p256-private';
 import type { GroupNodeSeal } from '$lib/groups/node-object';
+import {validateNodeKeyTransition} from '../../../nodes/packages/protocol/src/node-key-transition.js';
 const hex = (v: Uint8Array) => [...v].map(x => x.toString(16).padStart(2, '0')).join('');
 const raw = (v: string) => Uint8Array.from(v.match(/../g)!, x => parseInt(x, 16));
 export type CourierKey = { id: string; publicKey: string; privateKey: string; peer: string; expiresAt: number;
@@ -24,14 +25,19 @@ export type PrekeyAllocation={protocol:string;reservation:string;key:PrekeyCerti
 export type CourierRoute = Signed<{ protocol: string; from: string; to: string; kind?: 'signaling'; nodeAddress?: string; nodeId?: string;
   signalingUrl: string; issuedAt: number; expiresAt: number }>;
 export type RecipientGrant=Signed<{protocol:string;from:string;to:string;courier:string;nodeId:string;issuedAt:number;expiresAt:number}>;
-export type QueueSource=KeySource&{address:string;grant:RecipientGrant};
-export type GroupQueueSource=KeySource&{address:string;groupQueue:true};
+type NodeKeyContinuity={previousAddress?:string;identityTransition?:ReturnType<typeof validateNodeKeyTransition>};
+export type QueueSource=KeySource&NodeKeyContinuity&{address:string;grant:RecipientGrant};
+export type GroupQueueSource=KeySource&NodeKeyContinuity&{address:string;groupQueue:true};
 export type DeliverySource=QueueSource|GroupQueueSource;
 export function validateQueueSource(value:unknown,from:string,to:string,allowExpired=false):QueueSource{
   if(!value||typeof value!=='object')throw Error('invalid_courier_source');
   const source=value as QueueSource;validateKeySource({url:source.url,nodeId:source.nodeId});
   if(!isValidAccountId(source.address)||source.grant?.body?.from!==from)throw Error('invalid_courier_source');
-  validateRecipientGrant(source.grant,source.address,source.nodeId,to,allowExpired?Math.min(Date.now(),source.grant.body.expiresAt-1):Date.now());
+  if(source.previousAddress!==undefined){
+    validateNodeKeyTransition(source.identityTransition);
+    if(!isValidAccountId(source.previousAddress)||source.grant.body.courier!==source.previousAddress)throw Error('invalid_courier_source');
+  }else if(source.identityTransition!==undefined)throw Error('invalid_courier_source');
+  validateRecipientGrant(source.grant,source.previousAddress??source.address,source.nodeId,to,allowExpired?Math.min(Date.now(),source.grant.body.expiresAt-1):Date.now());
   return source;
 }
 export type CourierBundle = Signed<{ protocol: string; from: string; to: string; expiresAt: number; keys: { id: string; publicKey: string }[];
