@@ -17,7 +17,14 @@ try{
    const context=await browser.newContext({locale:'ru-RU',viewport:{width,height:950},isMobile:width<500,hasTouch:true});
    await context.routeWebSocket('**/*',socket=>socket.close());await context.route('**/*',route=>new URL(route.request().url()).origin===origin?route.continue():route.abort());
    const page=await context.newPage(),errors=[];page.setDefaultTimeout(15000);page.on('pageerror',e=>{errors.push(e.message);console.error('Browser error: '+e.message);});
-   await page.goto(origin);try{await page.getByRole('button',{name:'Русский',exact:true}).click();}catch(error){await page.screenshot({path:resolve(output,engine.name()+'-startup.png')});console.error(JSON.stringify({startup:await page.locator('body').innerText(),errors}));throw error;}
+   const pending=new Set(),failedRequests=[];page.on('request',r=>pending.add(r.url()));page.on('requestfinished',r=>pending.delete(r.url()));page.on('requestfailed',r=>{pending.delete(r.url());failedRequests.push({url:r.url(),error:r.failure()?.errorText});});
+   const boot=Date.now(),response=await page.goto(origin);try{
+    // Vite transforms the complete client module graph on a cold CI checkout.
+    // Keep this separate from the 15-second interaction assertions below.
+    await page.getByRole('button',{name:'Русский',exact:true}).waitFor({timeout:60000});
+    console.log(engine.name()+' cold development boot: '+(Date.now()-boot)+'ms');
+    await page.getByRole('button',{name:'Русский',exact:true}).click();
+   }catch(error){await page.screenshot({path:resolve(output,engine.name()+'-startup.png')});console.error(JSON.stringify({status:response?.status(),url:page.url(),ready:await page.evaluate(()=>document.readyState),htmlBytes:(await page.content()).length,startup:await page.locator('body').innerText(),pending:[...pending],failedRequests,errors}));throw error;}
    const password='Synthetic-audio-voice-fixture';
    const expected=await page.evaluate(async password=>{
     const {accountFromMnemonic}=await import('/src/lib/application/account.ts');const {saveVault}=await import('/src/lib/vault/vault.ts');const {createIdentityMetadata}=await import('/src/lib/identity/metadata.ts');
