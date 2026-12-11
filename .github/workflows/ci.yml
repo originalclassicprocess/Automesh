@@ -57,7 +57,7 @@ jobs:
           retention-days: 14
 
   audio-webkit:
-    runs-on: macos-15-intel
+    runs-on: macos-15
     timeout-minutes: 12
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
@@ -84,7 +84,7 @@ jobs:
           retention-days: 7
 
   post-quantum-browsers:
-    runs-on: macos-15-intel
+    runs-on: macos-15
     timeout-minutes: 12
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
@@ -102,3 +102,6 @@ jobs:
 
       - name: V2 files and text between Chromium and Firefox without nodes
         run: node scripts/test-p2p-file-browser.mjs .release/browser-qa/node_modules --firefox
+
+      - name: Compact chat headers, automatic search and explicit filters
+        run: node scripts/test-global-search-backups.mjs .release/browser-qa/node_modules --search-only

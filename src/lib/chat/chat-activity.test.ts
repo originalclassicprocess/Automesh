@@ -48,7 +48,7 @@ describe('compact chat activity', () => {
     const closed=html.slice(0,html.indexOf('<details'));
     expect(closed).toContain('Отправка: 1');expect(closed).toContain('Получение: 1');
     expect(closed).toContain('40%');expect(closed).toContain('65%');
-    expect(closed).toContain('Справка о передаче файлов');
+    expect(closed).not.toContain('Справка о передаче файлов');
     expect(closed).not.toContain('Для продолжения передачи оставьте приложение открытым.');
   });
 });

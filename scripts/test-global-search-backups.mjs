@@ -1,7 +1,7 @@
 // Isolated public fixture accounts only. No user browser profile or external network.
 import assert from 'node:assert/strict';
 import {spawn} from 'node:child_process';
-import {once} from 'node:events';
+import {waitForBrowserTestServer} from './browser-test-server.mjs';
 import {mkdirSync} from 'node:fs';
 import {resolve} from 'node:path';
 import {pathToFileURL} from 'node:url';
@@ -13,9 +13,9 @@ const origin='http://127.0.0.1:5246';
 const vite=spawn(process.execPath,[resolve(root,'node_modules/vite/bin/vite.js'),'--host','127.0.0.1','--port','5246','--strictPort'],{windowsHide:true,cwd:root});
 vite.stderr.pipe(process.stderr);
 try{
- await Promise.race([once(vite.stdout,'data'),once(vite,'exit').then(()=>{throw Error('Vite exited');})]);
- for(const [engine,width] of [[chromium,320],[webkit,390]]){
-  const browser=await engine.launch(engine===chromium?{executablePath:'C:/Program Files (x86)/Microsoft/Edge/Application/msedge.exe'}:{});
+ await waitForBrowserTestServer(vite,origin);
+ for(const [engine,width] of [[chromium,320],[chromium,390],[chromium,1280],[webkit,390]].filter(([engine])=>!process.env.SEARCH_ENGINE||engine.name()===process.env.SEARCH_ENGINE)){
+  const browser=await engine.launch(engine===chromium?{...(process.env.AUTOMESH_CHROMIUM_EXECUTABLE?{executablePath:process.env.AUTOMESH_CHROMIUM_EXECUTABLE}:{})}:{});
   try{
    const context=await browser.newContext({locale:'ru-RU',viewport:{width,height:950},isMobile:true,hasTouch:true,acceptDownloads:true});
    await context.routeWebSocket('**/*',socket=>socket.close());
@@ -40,8 +40,12 @@ try{
     const first=crypto.randomUUID(),last=states[0][0].entries[0];
     states[0][0].entries=Array.from({length:400},(_,i)=>({...last,id:i===0?first:crypto.randomUUID(),hash:(i+1).toString(16).padStart(64,'0'),text:i===0?'needle group old':'Group history '+i,sentAt:Date.now()-400000+i*1000,receivedBy:[accounts[1].accountId]}));
     const owner=accounts[0],peer=accounts[1].accountId,personal=crypto.randomUUID(),agent=crypto.randomUUID(),fileId=crypto.randomUUID();
+    const activeUpload=crypto.randomUUID(),activeDownload=crypto.randomUUID();
     const data=normalizeLocalChatData({selfNickname:'Fixture',autoLockMinutes:0,seedBackupVerified:true,readReceiptsEnabled:false,aliases:{[peer]:'Fixture friend'},experimentalGroups:states[0],
       chats:{order:[peer],byPeer:{[peer]:{contact:'accepted',messages:[{id:personal,from:peer,direction:'incoming',timestamp:Date.now()-800000,text:'needle personal'},
+        {id:activeUpload,from:owner.accountId,direction:'outgoing',timestamp:Date.now(),text:'upload',fileStatus:'sending',fileProgress:46,courierStage:'uploading',file:{id:activeUpload,name:'sending.bin',mime:'application/octet-stream',size:100,sha256:'c'.repeat(64)}},
+        {id:activeDownload,from:peer,direction:'incoming',timestamp:Date.now(),text:'download',fileStatus:'receiving',fileAccepted:true,fileProgress:65,file:{id:activeDownload,name:'receiving.bin',mime:'application/octet-stream',size:100,sha256:'d'.repeat(64)}},
+        {id:'stored-message',from:owner.accountId,direction:'outgoing',timestamp:Date.now(),text:'Stored',delivery:'stored'},
         {id:fileId,from:peer,direction:'incoming',timestamp:Date.now(),text:'Photo',file:{id:fileId,name:'needle.png',mime:'image/png',size:4,sha256:'b'.repeat(64)}}]}}},
       localAgentHistory:[{id:agent,role:'assistant',content:'needle AI',timestamp:Date.now()-700000}],
       meshtastic:{enabled:false,configured:true,showAll:true,channels:[{key:'a'.repeat(64),node:23,index:0,name:'Saved radio',public:true,signature:false,unread:0,messages:[{id:7,from:23,name:'Board',text:'needle radio',timestamp:Date.now()-600000,outgoing:false,status:'accepted'}]}]}});
@@ -55,14 +59,31 @@ try{
    const login=async()=>{await page.reload();await page.getByLabel('Пароль',{exact:true}).fill(password);await page.getByRole('button',{name:'Войти',exact:true}).click();await page.getByRole('navigation',{name:'Все чаты'}).waitFor();};
    const search=async()=>{const input=page.getByRole('searchbox',{name:'Поиск чатов, сообщений и файлов или добавление по Mesh ID'});await input.fill('needle');await page.locator('.global-search .result').first().waitFor();};
    const back=async()=>{await page.locator('.chat-back:visible, .heading>button:first-child:visible').first().click();await search();};
-   await login();await search();
+   await login();
+   const searchbox=page.getByRole('searchbox',{name:'Поиск чатов, сообщений и файлов или добавление по Mesh ID'});
+   await searchbox.focus();assert.equal(await page.locator('.global-search h4').count(),0);assert.equal(await page.locator('.filters').count(),0);
+   await searchbox.fill('Fixture');assert.equal(await page.getByRole('heading',{name:'Сообщения и файлы',exact:true}).count(),0);
+   await searchbox.fill('');assert.equal(await page.getByRole('button',{name:'Закрыть поиск',exact:true}).count(),0);
+   await search();
    assert.equal(await page.locator('.global-search .result').count(),5);
-   await page.locator('.global-search .result').filter({hasText:'needle group old'}).click();
+   const bounds=async()=>{await page.waitForTimeout(100);if(!await page.locator('.chat-heading:visible').count()){await page.screenshot({path:resolve(output,'header-failure.png'),fullPage:true});console.log('header failure',await page.locator('body').innerText(),errors);}const r=await page.locator('.chat-heading:visible').evaluate(el=>{const box=el.getBoundingClientRect(),body=el.querySelector('.chat-heading-body')?.getBoundingClientRect(),actions=el.querySelector('.chat-heading-actions')?.getBoundingClientRect();return {height:box.height,width:box.width,bodyBottom:body?.bottom,bottom:box.bottom,actionsHeight:actions?.height,overflow:document.documentElement.scrollWidth>innerWidth+1};});assert.ok(r.height<=96,JSON.stringify(r));assert.ok(r.bodyBottom<=r.bottom+1,JSON.stringify(r));assert.equal(r.overflow,false);};
+   await page.locator('.global-search .result').filter({hasText:'needle group old'}).click();await bounds();
    const group=page.getByRole('log',{name:'Переписка группы'});await group.locator('[data-chat-message-id="'+expected.first+'"] .highlighted').waitFor();
-   await back();await page.locator('.global-search .result').filter({hasText:'needle personal'}).click();await page.locator('[data-chat-message-id="'+expected.personal+'"] .highlighted').waitFor();
+   await back();await page.locator('.global-search .result').filter({hasText:'needle personal'}).click();await page.locator('[data-chat-message-id="'+expected.personal+'"] .highlighted').waitFor();await bounds();assert.ok(await page.locator('.chat-heading .transfer-badge').count()>0,'active transfer fixture must survive normalization');await page.screenshot({path:resolve(output,engine.name()+'-'+width+'-header.png'),fullPage:true});
+   await page.getByRole('button',{name:'Поиск в чате',exact:true}).click();await page.getByRole('searchbox',{name:'Текст сообщения',exact:true}).fill('needle');
+   assert.equal(await page.getByLabel('Дата сообщения',{exact:true}).count(),0);
+   await page.locator('.chat-search').getByRole('button',{name:'Фильтры поиска',exact:true}).click();await page.getByLabel('Дата сообщения',{exact:true}).waitFor();
+   await page.locator('.message-scroll:visible').click({position:{x:6,y:6}});await page.getByRole('searchbox',{name:'Текст сообщения',exact:true}).waitFor({state:'detached'});
    await back();await page.locator('.global-search .result').filter({hasText:'needle AI'}).click();await page.locator('[data-agent-id="'+expected.agent+'"].search-highlight').waitFor();
    await back();await page.locator('.global-search .result').filter({hasText:'needle radio'}).click();await page.locator('[data-native-id="23:7"]').filter({has:page.locator('.highlighted')}).waitFor();
-   await back();await page.locator('.global-search .choice-trigger').click();await page.getByRole('option',{name:'\u0424\u043e\u0442\u043e',exact:true}).click();assert.equal(await page.locator('.global-search .result').count(),1);
+   await back();await page.locator('.conversation-list').getByRole('button',{name:'Фильтры поиска',exact:true}).click();await page.locator('.filters .choice-trigger').click();await page.getByRole('option',{name:'\u0424\u043e\u0442\u043e',exact:true}).click();assert.equal(await page.locator('.global-search .result').count(),1);
+   if(process.argv.includes('--search-only')){
+     await searchbox.fill('');assert.equal(await page.locator('.filters').count(),1);
+     await page.getByRole('button',{name:'Настройки',exact:true}).click();await page.getByRole('button',{name:'Назад',exact:true}).click();
+     assert.equal(await searchbox.inputValue(),'');assert.equal(await page.locator('.filters').count(),0);
+     assert.equal(errors.length,0,errors.join('\n'));await page.screenshot({path:resolve(output,engine.name()+'-'+width+'-compact.png'),fullPage:true});
+     console.log(engine.name(),width,'PASS compact header, all chat kinds, no empty categories/default filters, explicit filters, automatic dismissal and search result jumps');await context.close();continue;
+   }
    await page.getByRole('button',{name:'Настройки',exact:true}).click();
    await page.getByRole('navigation',{name:'Меню настроек'}).getByRole('button',{name:/^Резервные копии/}).click();
    const dashboard=page.getByRole('region',{name:'Контроль резервных копий'});await dashboard.locator('.coverage article').nth(7).waitFor();

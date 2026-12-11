@@ -303,3 +303,21 @@ select:not([multiple]):not([size]):open { background-size:10px 1.5px,0 0; }
 .backup-reminder {display:flex;flex-wrap:wrap;align-items:center;gap:8px;padding:10px;border:1px solid var(--warning);border-radius:12px;margin:8px 0;font-size:13px}.backup-reminder button{min-height:44px}
 
 .backup-actions{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,180px),1fr));gap:8px;margin:12px 0}.backup-actions button{min-height:48px;min-width:0;white-space:normal}
+
+/* Delivery summaries stay inside the title column, within two action rows. */
+.chat-heading-body{flex:1;min-width:0;display:flex;flex-direction:column;justify-content:center;gap:2px;position:relative}
+.chat-heading-body>.peer-heading{flex:none;min-height:36px;width:100%}
+
+
+
+.chat-heading-body .chat-activity .activity-line{font-size:10px;line-height:16px}
+
+
+.chat-heading-body .chat-activity .activity-content{min-width:0;max-width:100%}
+@container(max-width:480px){.chat-heading-secondary{position:relative}.chat-heading-secondary .connection-info{width:22px;min-width:22px;padding:0}.chat-heading-body .peer-heading{gap:5px}.chat-heading-body .peer-heading strong{font-size:14px}}
+
+.chat-heading .chat-heading-body .chat-activity{gap:2px;max-height:50px;overflow:visible}
+.chat-heading .chat-heading-body .chat-activity .transfer-badges{min-height:24px}
+.chat-heading .chat-heading-body .transfer-badge{font-size:10px;min-height:24px;line-height:16px;padding:2px 5px}
+.chat-heading .chat-heading-body .transfer-ring{width:15px;height:15px}
+.chat-heading .chat-heading-body .activity-details summary{min-height:24px;padding-top:0;padding-bottom:0}
