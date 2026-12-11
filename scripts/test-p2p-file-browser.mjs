@@ -9,7 +9,10 @@ try{
  await waitForBrowserTestServer(vite, origin);
  const chrome='C:/Program Files/Google/Chrome/Application/chrome.exe';
  browser=await chromium.launch({...(existsSync(chrome)?{executablePath:chrome}:{}),headless:true});
- if(process.argv.includes('--firefox'))peerBrowser=await firefox.launch({headless:true});
+ // CI has no guaranteed multicast/mDNS route between isolated browser profiles.
+ // Keep this a real native loopback transport test, not a NAT/privacy test.
+ const ciLoopbackIce=process.env.CI==='true';
+ if(process.argv.includes('--firefox'))peerBrowser=await firefox.launch({headless:true,...(ciLoopbackIce?{firefoxUserPrefs:{'media.peerconnection.ice.loopback':true,'media.peerconnection.ice.obfuscate_host_addresses':false}}:{})});
  const contexts=await Promise.all([browser.newContext(),(peerBrowser??browser).newContext()]);const pages=[];
  for(const c of contexts){await c.route('**/*',r=>new URL(r.request().url()).origin===origin?r.continue():r.abort());await c.routeWebSocket('**/*',s=>s.close());const p=await c.newPage();await p.goto(origin);pages.push(p);}
  for(const p of pages)await p.evaluate(async()=>{
@@ -19,7 +22,8 @@ try{
   chat.onFileChunk(async(_,id,index,bytes)=>{await new Promise(r=>setTimeout(r,8));globalThis.testPeer.chunks[index]=bytes.slice();return true;});
  });
  const offer=await pages[0].evaluate(()=>globalThis.testPeer.transport.createDirectOffer());const answer=await pages[1].evaluate(o=>globalThis.testPeer.transport.acceptDirectOffer(o),offer);await pages[0].evaluate(a=>globalThis.testPeer.transport.acceptDirectAnswer(a),answer);
- for(const p of pages)await p.waitForFunction(()=>globalThis.testPeer.ready,{timeout:30000});
+ try{for(const p of pages)await p.waitForFunction(()=>globalThis.testPeer.ready,null,{timeout:30000});}
+ catch(error){for(const p of pages)console.error(JSON.stringify(await p.evaluate(()=>{const t=globalThis.testPeer;return{ready:t?.ready,pairs:[...(t?.transport?.direct?.pairs?.values()??[])].map(p=>({connection:p.pc.connectionState,ice:p.pc.iceConnectionState,gathering:p.pc.iceGatheringState,channel:p.channel?.readyState,localCandidates:(p.pc.localDescription?.sdp.match(/a=candidate:/g)??[]).length,remoteCandidates:(p.pc.remoteDescription?.sdp.match(/a=candidate:/g)??[]).length}))};})));throw error;}
  const addresses=await Promise.all(pages.map(p=>p.evaluate(()=>globalThis.testPeer.address)));
  await Promise.all(pages.map((p,i)=>p.evaluate(peer=>globalThis.testPeer.chat.sendMessageFeatures(peer),addresses[1-i])));
  for(let i=0;i<2;i++)await pages[i].waitForFunction(peer=>globalThis.testPeer.chat.supportsFileFlow(peer),addresses[1-i],{timeout:10000});
@@ -32,6 +36,6 @@ try{
   await pages[i].waitForFunction(()=>globalThis.testPeer.rows.length===1,{timeout:10000});
   const r=await pages[i].evaluate(async()=>{const t=globalThis.testPeer,b=new Uint8Array(t.chunks.length*16384);t.chunks.forEach((c,i)=>b.set(c,i*16384));const hash=Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',b)),v=>v.toString(16).padStart(2,'0')).join('');return{rows:t.rows,chunks:t.chunks.length,bytes:b.length,hash};});assert.equal(r.chunks,128);assert.equal(r.bytes,2*1024*1024);assert.deepEqual(r.rows,['text during file '+(1-i)]);result.push(r);
  }
- assert.equal(result[0].hash,result[1].hash);console.log(JSON.stringify({passed:true,engine:peerBrowser?'Chromium–Firefox':'Chromium',isolatedContexts:2,identityVersion:2,nodes:0,realDataChannels:true,bidirectionalBytes:2*1024*1024,slowReceiver:true,textDuringFile:true,elapsedSeconds:(Date.now()-started)/1000,results:result}));
+ assert.equal(result[0].hash,result[1].hash);console.log(JSON.stringify({passed:true,engine:peerBrowser?'Chromium–Firefox':'Chromium',isolatedContexts:2,ciLoopbackIce,identityVersion:2,nodes:0,realDataChannels:true,bidirectionalBytes:2*1024*1024,slowReceiver:true,textDuringFile:true,elapsedSeconds:(Date.now()-started)/1000,results:result}));
  for(const p of pages)await p.evaluate(()=>globalThis.testPeer.chat.disconnect());
 }finally{await peerBrowser?.close();await browser?.close();vite.kill();}

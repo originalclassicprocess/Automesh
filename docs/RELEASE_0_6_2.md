@@ -49,7 +49,10 @@ selects the cross-browser case.
 
 These are local direct-channel tests. They do not reproduce the user's two remote
 VPN endpoints, public signaling path, NAT behavior or private browsing settings.
-No TURN service or general WebSocket data relay has been added. Reachable web
+CI enables Firefox loopback candidates without mDNS obfuscation in its disposable
+browser only, so that native DataChannel tests do not depend on runner multicast.
+It does not test the default macOS network/privacy environment. No TURN service
+or general WebSocket data relay has been added. Reachable web
 pages and successful introduction requests do not prove that a browser-to-browser
 data path is available. If VPN/NAT blocks every direct path, recovery cannot
 create a working route by itself; a suitable relay or available courier node is
