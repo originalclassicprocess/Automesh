@@ -2,6 +2,8 @@ import { INTRODUCTION_PROTOCOL, validIntroductionFrame } from '../../../nodes/pa
 import type { IntroductionWire } from './introduction-relay';
 import { encodeMessage, decodeMessage } from '$lib/message/transport-codec';
 import { defaultStunServers } from './client-config';
+// Match the courier relay's bounded signed-proof size, including hybrid V2.
+const MAX_COURIER_PROOF_CHARS = 16 * 1024;
 // ============================================================
 // MeshAutonomy — WebRTCTransport
 // ============================================================
@@ -564,11 +566,11 @@ export class WebRTCTransport implements Transport {
       }
       case 'courier_delivery': {
         if (!this.signalingReady || msg.to !== this.myAddress || !isValidAccountId(msg.from) ||
-            msg.job?.body?.courier !== msg.from || msg.job.body.to !== this.myAddress || !msg.hop || JSON.stringify(msg.hop).length > 2048) break;
+            msg.job?.body?.courier !== msg.from || msg.job.body.to !== this.myAddress || !msg.hop || JSON.stringify(msg.hop).length > MAX_COURIER_PROOF_CHARS) break;
         const socket = this.ws;
         const reply: CourierReply = (id, receipt) => {
           if (this.ws === socket && this.signalingReady && socket?.readyState === WebSocket.OPEN &&
-              /^[a-f0-9]{32}$/.test(id) && receipt.length <= 2048 && socket.bufferedAmount <= 256 * 1024)
+              /^[a-f0-9]{32}$/.test(id) && receipt.length <= MAX_COURIER_PROOF_CHARS && socket.bufferedAmount <= 256 * 1024)
             this.wsSend({ type: 'courier_receipt', to: msg.from, id, receipt });
         };
         if (this.attachmentRelay) reply.chunk = (request, signal) => new Promise((resolve, reject) => {
