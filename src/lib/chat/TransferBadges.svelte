@@ -16,16 +16,18 @@
   <span class="transfer-badges" class:compact aria-label={$i18n.text("Передачи файлов")}>
     {#each ['outgoing','incoming'] as direction}
       {@const group = summary[direction as keyof typeof summary]}
+      {@const waiting = group.active === 0 && group.failed === 0}
+      {@const label = waiting ? `${direction === 'outgoing' ? '↑' : '↓'} ${group.percent === 100 ? $i18n.text("Ждём подтверждения") : $i18n.text("В очереди")}` : direction === 'outgoing' ? $i18n.text("↑ Отправка") : $i18n.text("↓ Приём")}
       {#if group.count}
-        {#if compact}<span class="transfer-badge" class:failed={group.failed>0} title={$i18n.system(transferLabel(group,direction==='outgoing'))} aria-label={$i18n.system(transferLabel(group,direction==='outgoing'))}>{direction==='outgoing'?$i18n.text("↑ Отправка"):$i18n.text("↓ Приём")} {group.count} · {group.percent}%{group.failed?' !':''}</span>
+        {#if compact}<span class="transfer-badge" class:failed={group.failed>0} title={$i18n.system(transferLabel(group,direction==='outgoing'))} aria-label={$i18n.system(transferLabel(group,direction==='outgoing'))}>{label} · {group.count}{#if !waiting || group.bytes > 0} · {group.percent}%{/if}{group.failed?' !':''}</span>
         {:else}<button type="button" disabled={!onJump} onclick={()=>jump(direction as 'outgoing'|'incoming')} class="transfer-badge" class:failed={group.failed > 0} title={$i18n.system(transferLabel(group,direction === 'outgoing'))}
           aria-label={$i18n.system(transferLabel(group,direction === 'outgoing'))}>
           <TransferRing percent={group.percent} pending={group.failed===0}/>
-          <span>{!compact ? (direction === 'outgoing' ? $i18n.text("Отправка") : $i18n.text("Получение")) : ''}{group.count}<span class="percent">{` · ${group.percent}%${group.percent===100&&group.waiting&&!group.active?$i18n.text("· ждём"):''}`}</span>{#if group.failed}<span aria-hidden="true"> !</span>{/if}</span>
+          <span>{label} · {group.count}{#if !waiting || group.bytes > 0}<span class="percent"> · {group.percent}%</span>{/if}{#if group.failed}<span aria-hidden="true"> !</span>{/if}</span>
         </button>{/if}
       {/if}
     {/each}
-    {#if !compact&&showHelp}<HelpInfo label={$i18n.text("Справка о передаче файлов")} text={$i18n.text("Для продолжения передачи оставьте приложение открытым. Между чатами можно переключаться.")} />{/if}
+    {#if !compact&&showHelp}<HelpInfo label={$i18n.text("Справка о передаче файлов")} text={$i18n("m_9ae015070e45")} />{/if}
   </span>
 {/if}
 <style>

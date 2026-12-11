@@ -1,7 +1,7 @@
 {
   "repository": "originalclassicprocess/automesh-nodes",
-  "commit": "5b500a8412e54b54259fb6dfa53601e676730ef7",
-  "version": "0.5.1",
+  "commit": "db277deb684f8ce77e336671f44fd4b93dd7d9e1",
+  "version": "0.5.2",
   "files": [
     {
       "path": ".github/CODEOWNERS",
@@ -149,7 +149,7 @@
     },
     {
       "path": "adapters/windows/install.ps1",
-      "sha256": "3b5b328f115016df1df37d281031e494f41b30bd7e0600804d1530251b988586"
+      "sha256": "897bf0a798facfe84edc9894718cf7df8647ad4c71842dce4e0d326787d76378"
     },
     {
       "path": "adapters/windows/install.vbs",
@@ -157,7 +157,7 @@
     },
     {
       "path": "adapters/windows/lan-check.js",
-      "sha256": "5ed7029dcd991abbd3995b08d312c1ab11f9814463eeac307e1652feb62ebfcf"
+      "sha256": "24efd920407bc7ceff44cd8f833887fc76af643fb9779d261bc21cefaace6aa9"
     },
     {
       "path": "adapters/windows/launch.vbs",
@@ -165,15 +165,15 @@
     },
     {
       "path": "adapters/windows/launcher.ps1",
-      "sha256": "a96653e6c1f55871010c69aef1d6811e3ee056164b988bc18ed4e186537fded9"
+      "sha256": "b99f870fc2253c3288005d5975746eeea0a7f8d83a02c2cea4b538ead4fa8484"
     },
     {
       "path": "adapters/windows/main.js",
-      "sha256": "7eabdec583a5959c718ea3269424447729522718668dd665b49ac051d48a3cbf"
+      "sha256": "5dccc9019195e8ecea8aeeef9a932dca87e4b6bf4eabf46d6a8402cce3966a5d"
     },
     {
       "path": "adapters/windows/node-ui.ps1",
-      "sha256": "f4081d15854eb5bee8a1bb41b03f408ebd6ae139df0afc0829002e19c84f2246"
+      "sha256": "76b055cf06bf772cb47b66ac543d748f6aee67d7bbd719a4e48028896541e4b4"
     },
     {
       "path": "adapters/windows/runner.js",
@@ -193,7 +193,7 @@
     },
     {
       "path": "adapters/windows/setup.ps1",
-      "sha256": "564a1951e9b743b58b516960d490957f59e2875903af0d7a741675b44f6b87f1"
+      "sha256": "8bc0ab255c7ec629e96f28733538a9d159a8810cfc8b7be582b0330ca2f77c7b"
     },
     {
       "path": "adapters/windows/uninstall.ps1",
@@ -206,6 +206,34 @@
     {
       "path": "app.cjs",
       "sha256": "e7941c3ec894aba9c1a84a8b4b279fbf4d00380324955c1761e80a0a0be5bac0"
+    },
+    {
+      "path": "assets/brand/README.md",
+      "sha256": "716d02d3d0aff6a793b4561197f0bd80469a87f9f70ea7f0ae7a93e015c3d7d7"
+    },
+    {
+      "path": "assets/brand/automesh-256.png",
+      "sha256": "514b3fb0e159581fee436c32e26612dda504bd78bbb60069624506cdfdf57afc"
+    },
+    {
+      "path": "assets/brand/automesh-node-256.png",
+      "sha256": "36835746e7f0a163448c9e560c29050d8e4bd8e4536435f6d6d574a6d02ec4e3"
+    },
+    {
+      "path": "assets/brand/automesh-node.ico",
+      "sha256": "e33e4e521966fdfac0e2784c89a8447df20ce82643e4752ba86fb18a048283d7"
+    },
+    {
+      "path": "assets/brand/automesh-node.svg",
+      "sha256": "38ac2ef6e64e2c6a311ff1e23ef390162a9841a61a75e9f5bd060d645084985f"
+    },
+    {
+      "path": "assets/brand/automesh.ico",
+      "sha256": "00d2d62d3f6ee7df09537db8e366873ddb5fad33e02655eb88c8f63627a6833f"
+    },
+    {
+      "path": "assets/brand/automesh.svg",
+      "sha256": "bdfde90496ee8bd67a2820df75e1f143533b91dd10e8e3bb281be398c8950f3c"
     },
     {
       "path": "docs/CLEAN_START.md",
@@ -308,6 +336,10 @@
       "sha256": "687975a6c12fe32968f368ca5e219e7713810e5c9f0bc18d3292ee672c1e15ab"
     },
     {
+      "path": "docs/RELEASE_0_5_2.md",
+      "sha256": "92e404063e46e1e224faeb2b08b33a5cd2c45506bc29dd21bed721651ac99d09"
+    },
+    {
       "path": "docs/SERVER_NODE.md",
       "sha256": "a674fabcb38051e240bd998b39efd65283a3a6fe1d9703fe2a903d67eeaeac85"
     },
@@ -325,15 +357,15 @@
     },
     {
       "path": "docs/WINDOWS_NODE.md",
-      "sha256": "eb45c38a1bf4315cb1703431ba5fa0291c03f11106e85916a65bf6d5ee2b7f6c"
+      "sha256": "c88350659491abe9ff39f6b75d9a1b38f45308489d45b1b24f763da2ccd1a0b2"
     },
     {
       "path": "package-lock.json",
-      "sha256": "05be83c98d5d030ee01c879403466eacf92019534556943dc03ba01e1c647965"
+      "sha256": "cdddf53daa5b2236e5cb2016b7349ef8d75e4d5f27555e171cb0101cee3c1bc6"
     },
     {
       "path": "package.json",
-      "sha256": "4621c3e9b724bc4ccb3a120253583153ab9de25f697fec377620bbf50bcd2714"
+      "sha256": "b7e05983e5957a5132c652d17d82b8e6baf23404b4e120406f7d89bd238c4311"
     },
     {
       "path": "packages/deployment/src/defaults.js",
@@ -517,7 +549,7 @@
     },
     {
       "path": "scripts/build-windows.mjs",
-      "sha256": "c2bdaf3435a46c7b1c53b4f164d8b4704b9290ac084778dddc2ac0e9f5b9c168"
+      "sha256": "8cdaa39f0ebb557540da9fc4e758b1ab9a7ad61c72f1713b4b5a66d3de770c1d"
     },
     {
       "path": "scripts/check-server-unit.mjs",
@@ -530,6 +562,10 @@
     {
       "path": "scripts/deploy-windows-downloads.mjs",
       "sha256": "62ad280a01d088554f486223ed241eb61d597048240c80662bc3f25a9c61f984"
+    },
+    {
+      "path": "scripts/generate-brand-assets.mjs",
+      "sha256": "fbb771259ad5fc676002c590cd97e45af7346094622ec7a352b972a59bcdd7ed"
     },
     {
       "path": "scripts/github-server-install.mjs",
@@ -676,8 +712,16 @@
       "sha256": "8423f16b1ad8077e978a09199755cf562d18f3301da8347dddcdac7119f48052"
     },
     {
+      "path": "test/windows-lan-probe.test.mjs",
+      "sha256": "d26ed01e984468f66b34d71884d9bea3a6eca76b9b2c226936a7d59d8c73e758"
+    },
+    {
       "path": "test/windows-network.test.mjs",
       "sha256": "455905208af50dfe6b3d07b63227aaf23a1e88306f9f4ecdc9876473417ad7ce"
+    },
+    {
+      "path": "test/windows-setup.test.mjs",
+      "sha256": "ce3db330865cfa6a19ec9e7d58610641a5b2e1b1cd44b962befcd7daab3fb78b"
     },
     {
       "path": "ui/panel.css",

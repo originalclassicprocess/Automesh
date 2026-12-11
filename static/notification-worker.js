@@ -3,7 +3,7 @@
 self.addEventListener('install',event=>event.waitUntil(self.skipWaiting()));
 self.addEventListener('activate',event=>event.waitUntil(self.clients.claim()));
 function messageNotification(locale,group=false,mention=false) {
-  return self.registration.showNotification('Automesh',{body:mention?(locale==='ru'?'Вас упомянули в группе Automesh.':'You were mentioned in an Automesh group.'):group?(locale==='ru'?'В Automesh есть новые сообщения в группах.':'You have new group messages in Automesh.'):locale==='ru'?'В Automesh есть новые сообщения.':'You have new messages in Automesh.',icon:'/icon-192.png',badge:'/icon-192.png',tag:group?'automesh-group-message':'automesh-message',renotify:false});
+  return self.registration.showNotification('Automesh',{body:mention?(locale==='ru'?'Вас упомянули в группе Automesh.':'You were mentioned in an Automesh group.'):group?(locale==='ru'?'В Automesh есть новые сообщения в группах.':'You have new group messages in Automesh.'):locale==='ru'?'В Automesh есть новые сообщения.':'You have new messages in Automesh.',icon:'/icon-192.png',badge:'/notification-badge.png',tag:group?'automesh-group-message':'automesh-message',renotify:false});
 }
 self.addEventListener('message',event=>{
   if(event.data?.type==='automesh-local-message' && event.source && new URL(event.source.url).origin===self.location.origin)
@@ -20,7 +20,7 @@ self.addEventListener('push',event=>{
       kind==='attempt'?(ru?'Собеседник пытается отправить сообщение. Откройте Automesh.':'Your contact is trying to send a message. Open Automesh.'):
       kind==='test'?(ru?'Уведомления на этом устройстве работают.':'Notifications are working on this device.'):
       (ru?'В Automesh есть новые сообщения.':'You have new messages in Automesh.');
-    await self.registration.showNotification('Automesh',{body,icon:'/icon-192.png',badge:'/icon-192.png',tag:kind.startsWith('group-')?'automesh-group-message':`automesh-${kind}`,renotify:false});
+    await self.registration.showNotification('Automesh',{body,icon:'/icon-192.png',badge:'/notification-badge.png',tag:kind.startsWith('group-')?'automesh-group-message':`automesh-${kind}`,renotify:false});
   })());
 });
 self.addEventListener('notificationclick',event=>{

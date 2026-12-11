@@ -147,6 +147,7 @@ export class DirectWebRTCTransport implements Transport {
     if (message.from !== this.self || !channel || channel.readyState !== 'open') throw new Error('peer_unreachable');
     const encoded = encodeMessage(message);
     if (encoded.byteLength > this.capabilities.maxMessageBytes) throw new Error('message_too_large');
+    try {
     if (channel.bufferedAmount > 512 * 1024) await new Promise<void>((resolve, reject) => {
       channel.bufferedAmountLowThreshold = 128 * 1024;
       const finish = (error?: Error) => {
@@ -160,10 +161,15 @@ export class DirectWebRTCTransport implements Transport {
     });
     if (this.peers.get(message.to) !== pair || channel.readyState !== 'open') throw new Error('channel_closed');
     channel.send(encoded);
+    } catch (error) {
+      if (this.peers.get(message.to) === pair) this.closePeer(message.to);
+      throw error;
+    }
   }
 
   cancelPending(): void { for (const [session, pair] of [...this.pairs]) if (this.peers.get(pair.peer) !== pair) this.closePair(session); }
   closePeer(peer: string): void { for (const [session, pair] of [...this.pairs]) if (pair.peer === peer) this.closePair(session); }
+  recoverPeer(peer: string): void { this.closePeer(peer); }
   private closePair(session: string): void {
     const pair = this.pairs.get(session); if (!pair) return;
     this.pairs.delete(session); clearTimeout(pair.timer); pair.cancelGather?.();

@@ -3602,5 +3602,6 @@
   "m_60e548fab831": "Legacy P-256 key. The node is waiting for a safe key upgrade.",
   "m_3660a9e87ca3": "The node is upgrading its key",
   "m_72edca6c2d4d": "The previous queue is still being delivered. New sends are saved in the app and will continue after the key upgrade.",
-  "m_bd5d646d211a": "The new node key confirmation failed verification. The previous binding was not replaced; check the node in Connection and nodes."
+  "m_bd5d646d211a": "The new node key confirmation failed verification. The previous binding was not replaced; check the node in Connection and nodes.",
+  "m_9ae015070e45": "When the status says “No direct connection”, the file is waiting for a connection, not uploading. A VPN or network restrictions can block browser-to-browser connections even while the internet works. Try a different network or configure a node for both participants. Keep the app open to continue the transfer."
 }

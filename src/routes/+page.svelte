@@ -338,6 +338,7 @@ import HistoryDivider from '$lib/chat/HistoryDivider.svelte';
 import {emptyNativeChannels,normalizeNativeChannels,syncNativeChannels,channelText,appendChannelMessage,appendChannelReaction,canReactToChannelMessage,channelMessageStatus,channelSignature,nativeChannelToken,nativeHistoryLimit,nativeMessageKey,nativeMessageStatus,removeNativeMessages,mergeNativeHistory,visibleNativeChannels,type ChannelMessage,type ChannelText,type ChannelStatus,type NativeChannel} from '$lib/radio/native-channels';
 import { radioError } from '$lib/radio/errors';
 import VoiceMessage from '$lib/chat/VoiceMessage.svelte';
+import BrandMark from '$lib/application/BrandMark.svelte';
 import VoiceAudio from '$lib/chat/VoiceAudio.svelte';
 import AudioTrackButton from '$lib/chat/AudioTrackButton.svelte';
 import {isVoiceFile,voiceTitle} from '$lib/chat/voice-presentation';
@@ -4584,13 +4585,26 @@ async function sendFileDataNow(peer: string, id: string, activeChat: ChatService
     if (sendingFiles.get(key) !== attempt || chat !== activeChat || !pendingFile(sessionChats.byPeer[peer]?.messages.find(m => m.id === id))) return;
     outgoingIssue(peer,id,undefined);
     updateFileEntry(peer, id, { fileStatus: 'sending', fileProgress: 0 });
-    for (let offset = 0, index = 0; offset < bytes.length; offset += FILE_CHUNK_BYTES, index++) {
+    const window = activeChat.supportsFileFlow(peer) ? 4 : 1;
+    for (let offset = 0, index = 0; offset < bytes.length; offset += FILE_CHUNK_BYTES * window, index += window) {
       if (sendingFiles.get(key) !== attempt || chat !== activeChat || sessionChats.byPeer[peer]?.connection !== 'connected' ||
         sessionChats.byPeer[peer]?.contact !== 'accepted' ||
         !pendingFile(sessionChats.byPeer[peer]?.messages.find((message) => message.id === id)))
         throw new Error('Передача прервана.');
-      await activeChat.sendFileChunk(id, index, bytes.subarray(offset, offset + FILE_CHUNK_BYTES), peer);
-      updateFileEntry(peer, id, { fileProgress: Math.min(offset + FILE_CHUNK_BYTES, bytes.length) });
+      const chunks: Promise<void>[] = [];
+      let confirmed = offset;
+      for (let slot = 0; slot < window && offset + slot * FILE_CHUNK_BYTES < bytes.length; slot++) {
+        const start = offset + slot * FILE_CHUNK_BYTES;
+        const chunk = bytes.subarray(start, start + FILE_CHUNK_BYTES);
+        chunks.push(activeChat.sendFileChunk(id, index + slot, chunk, peer).then(() => {
+          confirmed += chunk.length;
+          if (sendingFiles.get(key) === attempt && chat === activeChat && sessionChats.byPeer[peer]?.messages.find(m => m.id === id)?.fileStatus !== 'canceled') updateFileEntry(peer, id, { fileProgress: confirmed });
+        }));
+      }
+      // Settle the whole bounded window before releasing scratch bytes or retrying.
+      const results = await Promise.allSettled(chunks);
+      const failed = results.find(result => result.status === 'rejected');
+      if (failed?.status === 'rejected') throw failed.reason;
     }
     // An empty file has no chunks; the receiver completes it on acceptance.
     if (sendingFiles.get(key) === attempt && chat === activeChat && sessionChats.byPeer[peer]?.messages.find((message) => message.id === id)?.fileStatus !== 'ready') {
@@ -4598,7 +4612,7 @@ async function sendFileDataNow(peer: string, id: string, activeChat: ChatService
     }
   } catch (e) {
 
-    if (sendingFiles.get(key) === attempt && chat === activeChat && sessionChats.byPeer[peer]?.messages.find((message) => message.id === id)?.fileStatus !== 'canceled') {
+    if (sendingFiles.get(key) === attempt && chat === activeChat && !['canceled', 'ready'].includes(sessionChats.byPeer[peer]?.messages.find((message) => message.id === id)?.fileStatus ?? '')) {
       updateFileEntry(peer, id, { fileStatus: 'failed' });
       if (e instanceof Error && e.message === 'attachment_source_missing') outgoingIssue(peer,id,'local_storage',e);
       else scheduleFileRetry(peer,id,activeChat);
@@ -4607,7 +4621,7 @@ async function sendFileDataNow(peer: string, id: string, activeChat: ChatService
   } finally { if (sendingFiles.get(key) === attempt) sendingFiles.delete(key); releaseFileScratch(scratch); }
 }
 
-async function receiveFileChunk(peer: string, id: string, index: number, chunk: Uint8Array, activeChat: ChatService): Promise<void> {
+async function receiveFileChunk(peer: string, id: string, index: number, chunk: Uint8Array, activeChat: ChatService): Promise<boolean | void> {
   if (chat !== activeChat || sessionChats.byPeer[peer]?.contact !== 'accepted') return;
   const entry = sessionChats.byPeer[peer].messages.find((message) => message.id === id && message.direction === 'incoming');
   const key = fileTransferKey(peer,id), lease = receiveSlots.get(key);
@@ -4626,7 +4640,7 @@ async function receiveFileChunk(peer: string, id: string, index: number, chunk: 
       return;
     }
     updateFileEntry(peer, id, { fileProgress: transfer.received });
-    if (transfer.received !== entry.file.size) return;
+    if (transfer.received !== entry.file.size) return true;
     lease.phase = 'committing';
     const digest = await sha256Hex(transfer.bytes);
     if (!stillReceiving()) return;
@@ -4641,7 +4655,7 @@ async function receiveFileChunk(peer: string, id: string, index: number, chunk: 
       await storeFileBytes(peer, id, transfer.bytes);
       if (!stillReceiving()) return;
       updateFileEntry(peer, id, { fileStatus: 'ready', fileProgress: transfer.received });
-      if (await persistLocalChats()) { incomingNotification(peer); await activeChat.sendFileControl('received', id, peer); }
+      if (await persistLocalChats()) { incomingNotification(peer); await activeChat.sendFileControl('received', id, peer); return true; }
       else updateFileEntry(peer, id, { fileStatus: 'failed', fileProgress: 0 });
     } catch (e) {
 
@@ -6047,7 +6061,7 @@ async function initializeChat() {
     }
   });
   nextChat.onFileChunk(async (peer, id, index, chunk) => {
-    await sessionTasks.track(receiveFileChunk(peer, id, index, chunk, nextChat));
+    return await sessionTasks.track(receiveFileChunk(peer, id, index, chunk, nextChat));
   });
   nextChat.onPeerIdentity((accountId, verifiedPublicKey) => {
     if (chat !== nextChat || peerPublicKeys[accountId] === verifiedPublicKey) return;
@@ -6885,7 +6899,7 @@ async function changePassword(): Promise<void> {
   {#if !newDeviceChatting && screen === 'unlock'}<button type="button" onclick={() => newDeviceOpen = false}>{$i18n.text("Вернуться к прежнему входу")}</button>{/if}
 {/if}
 {#if screen === 'entry' && !newDeviceOpen}
-  <span class="app-wordmark">Automesh</span>
+  <span class="app-wordmark"><BrandMark />Automesh</span>
   <h2>{$i18n.text("Ваши разговоры.")}<br />{$i18n.text("Ваше пространство.")}</h2>
   <p class="auth-description">{$i18n.text("Общайтесь напрямую, через интернет или домашнюю сеть.")}</p>
 

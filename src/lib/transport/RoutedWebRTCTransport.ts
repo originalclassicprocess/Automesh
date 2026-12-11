@@ -425,7 +425,19 @@ export class RoutedWebRTCTransport implements Transport {
     if (!route || !this.connected.has(message.to)) throw new Error('peer_unreachable');
     // No automatic retry of ciphertext on another E2EE session. The existing
     // plaintext outbox retries with the same message ID after a fresh handshake.
-    await route.transport.send(message);
+    try { await route.transport.send(message); }
+    catch (error) {
+      // Some browser failures reject send before emitting a channel-close event.
+      // Do not keep reporting that stale route as connected indefinitely.
+      if (!(error instanceof Error && error.message === 'message_too_large')) this.routeFailed(message.to, route);
+      throw error;
+    }
+  }
+
+  recoverPeer(peer: string): void {
+    if (this.directPeers.has(peer)) { this.direct.closePeer(peer); return; }
+    const route = this.routes.get(peer);
+    if (route) this.routeFailed(peer, route);
   }
 
   async disconnect(): Promise<void> {

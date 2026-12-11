@@ -29,6 +29,8 @@ class TestTransport implements Transport {
   peer: TestTransport | null = null;
   address = '';
   autoDeliver = true;
+  recovered: string[] = [];
+  recoverPeer(peer: string): void { this.recovered.push(peer); this.leave(); }
 
   private messageHandlers: Array<(message: TransportMessage) => void> = [];
   private statusHandlers: Array<(status: TransportStatus) => void> = [];
@@ -777,6 +779,63 @@ describe('post-quantum ChatService integration', () => {
       expect(received.every(message => message.verified)).toBe(true);
       expect(p.senderTransport.sentMessages.every(message => message.signature.length === 3378)).toBe(true);
       expect(new TextDecoder().decode(p.senderTransport.sentMessages[0].payload.slice(2024, 2028))).toBe('MAE\u0002');
+    } finally { await p.sender.disconnect(); await p.receiver.disconnect(); p.senderIdentity.provider.dispose(); p.receiverIdentity.provider.dispose(); }
+  });
+
+  it('paces V2 files by receiver acceptance without holding text or reverse-transfer send queues', async () => {
+    const p = await connectedPair(2), id = crypto.randomUUID();
+    let release!: () => void;
+    const gate = new Promise<void>(resolve => { release = resolve; });
+    let chunks = 0, acknowledged = false;
+    const rows: string[] = [];
+    p.receiver.onFileChunk(async () => { chunks++; if (chunks === 1) await gate; return true; });
+    p.sender.onFileChunk(() => true);
+    p.receiver.onMessage(message => { rows.push(message.text); });
+    try {
+      await Promise.all([p.sender.sendMessageFeatures(p.receiverIdentity.address), p.receiver.sendMessageFeatures(p.senderIdentity.address)]);
+      await vi.waitFor(() => expect(p.sender.supportsFileFlow(p.receiverIdentity.address) && p.receiver.supportsFileFlow(p.senderIdentity.address)).toBe(true));
+      const batch = Promise.all(Array.from({ length: 4 }, (_, index) => p.sender.sendFileChunk(id, index, new Uint8Array(16384), p.receiverIdentity.address))).then(() => { acknowledged = true; });
+      await vi.waitFor(() => expect(chunks).toBe(1));
+      expect(acknowledged).toBe(false);
+      // These sends must not wait on the receiver's blocked chunk handler.
+      await p.sender.send('text during file', p.receiverIdentity.address);
+      const reverse = p.receiver.sendFileChunk(crypto.randomUUID(), 0, new Uint8Array([9]), p.senderIdentity.address);
+      release(); await Promise.all([batch, reverse]);
+      await vi.waitFor(() => expect(rows).toEqual(['text during file']));
+      expect(chunks).toBe(4);
+    } finally { release(); await p.sender.disconnect(); await p.receiver.disconnect(); p.senderIdentity.provider.dispose(); p.receiverIdentity.provider.dispose(); }
+  });
+
+  it('bounds unacknowledged chunks and recovers a silent peer after the ACK deadline', async () => {
+    const p = await connectedPair(2);
+    p.receiver.onFileChunk(() => false);
+    try {
+      await Promise.all([p.sender.sendMessageFeatures(p.receiverIdentity.address),p.receiver.sendMessageFeatures(p.senderIdentity.address)]);
+      await vi.waitFor(() => expect(p.sender.supportsFileFlow(p.receiverIdentity.address)).toBe(true));
+      vi.useFakeTimers();
+      const id = crypto.randomUUID();
+      const sends = Array.from({length:8},(_,index) => p.sender.sendFileChunk(id,index,new Uint8Array([1]),p.receiverIdentity.address));
+      const settled = Promise.allSettled(sends);
+      await expect(p.sender.sendFileChunk(id,8,new Uint8Array([1]),p.receiverIdentity.address)).rejects.toThrow('file_window_full');
+      await vi.advanceTimersByTimeAsync(60_000);
+      expect((await settled).every(r => r.status === 'rejected')).toBe(true);
+      expect(p.senderTransport.recovered).toEqual([p.receiverIdentity.address]);
+    } finally { vi.useRealTimers(); await p.sender.disconnect(); await p.receiver.disconnect(); p.senderIdentity.provider.dispose(); p.receiverIdentity.provider.dispose(); }
+  });
+
+  it('does not acknowledge unaccepted chunks and rejects their waits on disconnect', async () => {
+    const p = await connectedPair(2);
+    p.receiver.onFileChunk(() => false);
+    try {
+      await Promise.all([p.sender.sendMessageFeatures(p.receiverIdentity.address), p.receiver.sendMessageFeatures(p.senderIdentity.address)]);
+      await vi.waitFor(() => expect(p.sender.supportsFileFlow(p.receiverIdentity.address)).toBe(true));
+      let completed = false;
+      const send = p.sender.sendFileChunk(crypto.randomUUID(), 0, new Uint8Array([1]), p.receiverIdentity.address).then(() => { completed = true; });
+      const rejected = expect(send).rejects.toThrow('file_transfer_closed');
+      await new Promise(resolve => setTimeout(resolve, 50));
+      expect(completed).toBe(false);
+      p.senderTransport.leave(); await rejected;
+      expect(p.sender.supportsFileFlow(p.receiverIdentity.address)).toBe(false);
     } finally { await p.sender.disconnect(); await p.receiver.disconnect(); p.senderIdentity.provider.dispose(); p.receiverIdentity.provider.dispose(); }
   });
 

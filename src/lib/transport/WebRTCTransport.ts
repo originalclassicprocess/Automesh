@@ -151,6 +151,10 @@ export class WebRTCTransport implements Transport {
     await this.returnToPreferredNode();
   }
   onPeerFailure(cb: (peer: string) => void): void { this.failureHandlers.push(cb); }
+  recoverPeer(peer: string): void {
+    const pc = this.connections.get(peer);
+    if (pc) this.failPeer(peer, pc);
+  }
   releasePeer(peer: string): void {
     this.desiredPeers.delete(peer);
     this.cancelPeerReconnect(peer);
@@ -216,9 +220,18 @@ export class WebRTCTransport implements Transport {
     if (encoded.byteLength > this.capabilities.maxMessageBytes) throw new Error('message_too_large');
     const channel = this.channels.get(message.to);
     if (channel?.readyState === 'open') {
-      await this.waitForChannelRoom(channel);
-      if (channel.readyState !== 'open' || this.channels.get(message.to) !== channel) throw new Error('channel_closed');
-      channel.send(encoded);
+      const pc = this.connections.get(message.to);
+      try {
+        await this.waitForChannelRoom(channel);
+        if (channel.readyState !== 'open' || this.channels.get(message.to) !== channel) throw new Error('channel_closed');
+        channel.send(encoded);
+      } catch (error) {
+        // A formally open channel can stop draining after a VPN/network change.
+        // Retire that exact attempt so queued plaintext can retry after a fresh
+        // authenticated session; never replay its ciphertext on the new route.
+        if (pc && this.channels.get(message.to) === channel) this.failPeer(message.to, pc);
+        throw error;
+      }
       return;
     }
 
@@ -667,7 +680,8 @@ export class WebRTCTransport implements Transport {
     };
 
     pc.oniceconnectionstatechange = () => {
-
+      if (this.connections.get(peerAddress) !== pc) return;
+      if (pc.iceConnectionState === 'failed') this.failPeer(peerAddress, pc);
     };
 
     pc.ondatachannel = (e) => { this.setupChannel(peerAddress, pc, e.channel); };

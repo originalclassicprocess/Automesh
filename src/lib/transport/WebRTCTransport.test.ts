@@ -500,6 +500,25 @@ describe('WebRTC peer session', () => {
     await transport.disconnect();
   });
 
+  it('retires a channel that stays open but stops draining, allowing a fresh connection', async () => {
+    vi.useFakeTimers();
+    const transport = new WebRTCTransport();
+    await transport.init('rAlice');
+    await transport.connect({ address: 'rPeer', transport: 'webrtc', lastSeen: 0 });
+    const pc = FakePeerConnection.instances[0], left = vi.fn();
+    transport.onPeerChange((_peer, event) => { if (event === 'left') left(); });
+    pc.channel.open(); pc.channel.bufferedAmount = 600 * 1024;
+    const rejection = expect(transport.send(message)).rejects.toThrow('channel_buffer_timeout');
+    await vi.advanceTimersByTimeAsync(30_000); await rejection;
+    expect(pc.connectionState).toBe('closed'); expect(left).toHaveBeenCalledTimes(1);
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(FakePeerConnection.instances).toHaveLength(2);
+    FakePeerConnection.instances[1].channel.open();
+    await transport.send(message);
+    expect(FakePeerConnection.instances[1].channel.sent).toHaveLength(1);
+    await transport.disconnect();
+  });
+
   it('rejects a buffered send when the channel closes before draining', async () => {
     const transport = new WebRTCTransport();
     await transport.init('rAlice');

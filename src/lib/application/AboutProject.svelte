@@ -4,6 +4,7 @@
   import { tr as i18n } from '$lib/i18n/language';
   import { appRepository,projectLinks,fetchPublicRelease } from './public-releases';
   import HelpInfo from './HelpInfo.svelte';
+  import BrandMark from './BrandMark.svelte';
   let busy=$state(false),message=$state(''),releaseUrl=$state('');
   let controller:AbortController|null=null,alive=true;
   onDestroy(()=>{alive=false;controller?.abort();});
@@ -19,7 +20,7 @@
   }
 </script>
 <section class="about-project" aria-label={$i18n.text("О проекте")}>
-  <h4>Automesh</h4>
+  <h4 class="app-wordmark"><BrandMark />Automesh</h4>
   <p>{$i18n.text("Личное общение, хранение на своих устройствах и выбор доступного способа связи.")}</p>
   <dl>
     <div><dt>{$i18n.text("Версия")}</dt><dd>{buildInfo.version}</dd></div>

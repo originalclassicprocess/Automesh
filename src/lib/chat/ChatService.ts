@@ -64,6 +64,16 @@ export class ChatService {
   private secureSessions: SecureSessions | null = null;
   private sendQueues = new Map<string, Promise<void>>();
   private receiveQueues = new Map<string, Promise<void>>();
+  private fileFlowPeers = new Set<string>();
+  private chunkWaiters = new Map<string, { peer: string; id: string; done(error?: Error): void }>();
+  supportsFileFlow(peer: string): boolean { return this.fileFlowPeers.has(peer); }
+  private stopFileFlow(peer?: string, id?: string): void {
+    if (peer === undefined) this.fileFlowPeers.clear();
+    else if (id === undefined) this.fileFlowPeers.delete(peer);
+    for (const waiter of [...this.chunkWaiters.values()]) {
+      if ((peer === undefined || waiter.peer === peer) && (id === undefined || waiter.id === id)) waiter.done(new Error('file_transfer_closed'));
+    }
+  }
   private incomingCount = 0;
   private incomingBytes = 0;
   private introduction?: {
@@ -142,6 +152,7 @@ export class ChatService {
     this.transport.onPeerChange((peer, event) => {
       if (!current()) return;
       if (event === 'left') {
+        this.stopFileFlow(peer.address);
         this.groupFragments.clear(peer.address);
         this.messageFeaturesAnnounced.delete(peer.address);
         this.peerEpochs.set(peer.address,(this.peerEpochs.get(peer.address) ?? 0) + 1);
@@ -218,6 +229,7 @@ export class ChatService {
   }
 
   async disconnect(): Promise<void> {
+    this.stopFileFlow();
     this.groupFragments.clear(); this.controlSendQueues.clear(); this.controlQueuedBytes = 0;
     this.introduction?.close(); this.introduction = undefined;
     for (const cancel of this.connectionWaiters) cancel();
@@ -378,6 +390,8 @@ export class ChatService {
       await this.sendPayload('\u0000mesh-message-updates-v1',peer);
       if(this.generation!==generation||(this.peerEpochs.get(peer)??0)!==epoch)return;
       await this.sendPayload('\u0000mesh-reactions-v2',peer);
+      this.requirePeerCurrent(peer,epoch,generation);
+      await this.sendPayload('\u0000mesh-file-flow-v1',peer);
     }catch(error){if(this.generation===generation&&(this.peerEpochs.get(peer)??0)===epoch)this.messageFeaturesAnnounced.delete(peer);throw error;}
   }
   onReactionFeatures(handler:(peer:string)=>void):void{this.reactionFeatureHandlers.push(handler);}
@@ -396,11 +410,32 @@ export class ChatService {
 
   async sendFileControl(action: 'accept' | 'reject' | 'received' | 'cancel', id: string, toPeerAddress: string): Promise<void> {
     if (!UUID_RE.test(id)) throw new Error('invalid_file_id');
+    if (action === 'cancel' || action === 'reject') this.stopFileFlow(toPeerAddress,id);
     await this.sendPayload(`\u0000mesh-file-${action}-v1:${id}`, toPeerAddress);
   }
 
   async sendFileChunk(id: string, index: number, bytes: Uint8Array, toPeerAddress: string): Promise<void> {
-    await this.sendPayload(encodeFileChunk(id, index, bytes), toPeerAddress);
+    const encoded = encodeFileChunk(id, index, bytes);
+    if (!this.supportsFileFlow(toPeerAddress)) { await this.sendPayload(encoded, toPeerAddress); return; }
+    const key = `${toPeerAddress}:${id}:${index}`;
+    if (this.chunkWaiters.has(key) || [...this.chunkWaiters.values()].filter(w => w.peer === toPeerAddress).length >= 8) throw new Error('file_window_full');
+    let finish!: (error?: Error) => void;
+    const acknowledged = new Promise<void>((resolve, reject) => {
+      const timer = setTimeout(() => {
+        finish(new Error('file_chunk_ack_timeout'));
+        this.transport.recoverPeer?.(toPeerAddress);
+      }, 60_000);
+      finish = error => {
+        if (!this.chunkWaiters.delete(key)) return;
+        clearTimeout(timer); if (error) reject(error); else resolve();
+      };
+      this.chunkWaiters.set(key, { peer: toPeerAddress, id, done: finish });
+    });
+    // ACK waits never occupy sendQueues: receipts, text and reverse transfers
+    // must remain able to progress while the receiving app processes a chunk.
+    void acknowledged.catch(() => {});
+    try { await this.sendPayload(encoded, toPeerAddress); await acknowledged; }
+    finally { finish(new Error('file_transfer_closed')); }
   }
 
   private async sendPayload(content: string | Uint8Array, toPeerAddress: string, messageId?: string): Promise<void> {
@@ -498,10 +533,19 @@ export class ChatService {
       if (!textBytes) return;
       const fileChunk = decodeFileChunk(textBytes);
       if (fileChunk) {
-        for (const handler of this.fileChunkHandlers) { this.requireCurrent(generation); await handler(from, fileChunk.id, fileChunk.index, fileChunk.bytes); }
+        let accepted = false;
+        for (const handler of this.fileChunkHandlers) { this.requireCurrent(generation); accepted = await handler(from, fileChunk.id, fileChunk.index, fileChunk.bytes) === true || accepted; }
+        this.requirePeerCurrent(from,peerEpoch,generation);
+        if (accepted && this.fileFlowPeers.has(from)) await this.sendPayload(`\u0000mesh-file-ack-v1:${fileChunk.id}:${fileChunk.index}`, from);
         return;
       }
       let content = new TextDecoder().decode(textBytes);
+      if (content === '\u0000mesh-file-flow-v1') { this.fileFlowPeers.add(from); return; }
+      if (content.startsWith('\u0000mesh-file-ack-v1:')) {
+        const parts = content.slice('\u0000mesh-file-ack-v1:'.length).split(':');
+        if (parts.length === 2 && UUID_RE.test(parts[0]) && /^(0|[1-9][0-9]{0,8})$/.test(parts[1])) this.chunkWaiters.get(`${from}:${parts[0]}:${parts[1]}`)?.done();
+        return;
+      }
       let reassembled = false;
       if (content.startsWith(GROUP_FRAGMENT_PREFIX)) {
         const complete = await this.groupFragments.accept(from, content);
@@ -563,6 +607,7 @@ export class ChatService {
         if (!content.startsWith(prefix)) continue;
         const id = content.slice(prefix.length);
         if (!UUID_RE.test(id)) throw new Error('invalid_file_id');
+        if (action === 'reject' || action === 'cancel') this.stopFileFlow(from,id);
         for (const handler of this.fileControlHandlers) { this.requireCurrent(generation); await handler(from, id, action); }
         return;
       }

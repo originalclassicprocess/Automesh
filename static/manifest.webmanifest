@@ -1,14 +1,15 @@
 {
-  "name": "MeshAutonomy",
-  "short_name": "MeshAutonomy",
+  "name": "Automesh",
+  "short_name": "Automesh",
   "description": "Личные чаты с локальной историей и несколькими путями связи",
   "start_url": "/",
   "scope": "/",
   "display": "standalone",
   "background_color": "#f7f8fb",
-  "theme_color": "#17263f",
+  "theme_color": "#193e3b",
   "icons": [
-    { "src": "/icon-192.png", "sizes": "192x192", "type": "image/png", "purpose": "any maskable" },
-    { "src": "/icon-512.png", "sizes": "512x512", "type": "image/png", "purpose": "any maskable" }
+    { "src": "/icon-192.png", "sizes": "192x192", "type": "image/png", "purpose": "any" },
+    { "src": "/icon-512.png", "sizes": "512x512", "type": "image/png", "purpose": "any" },
+    { "src": "/icon-maskable-512.png", "sizes": "512x512", "type": "image/png", "purpose": "maskable" }
   ]
 }

@@ -1,5 +1,13 @@
 # Changelog
 
+## Unreleased 0.6.2 — paced P2P files, route recovery and approved branding
+
+Negotiate bounded receiver-acknowledged file windows, keep text/control sends
+independent of chunk acknowledgements, and retire stalled channels/routes.
+Use the approved D logo for PWA, favicon, notifications and app identity; pin
+public node 0.5.2 source. This does not add TURN or guarantee VPN traversal.
+See docs/RELEASE_0_6_2.md for validation boundaries.
+
 ## 0.6.1 — node key continuity and visible protection (2026-12-08)
 
 Verified node V1-to-V2 transitions, durable pin adoption, receipt reconciliation
