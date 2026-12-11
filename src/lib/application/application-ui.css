@@ -41,7 +41,7 @@ img, video { border-radius:6px; }
 
   .page-shell { max-width:1440px; margin:0 auto; }
   .auth-shell { max-width:480px; margin:clamp(20px, 9vh, 100px) auto; padding:30px; border:1px solid var(--line); border-radius:20px; background:var(--surface); box-shadow:var(--shadow); }
-  .app-wordmark { color:var(--accent); font-size:18px; font-weight:750; letter-spacing:-.04em; }
+  .app-wordmark { display:inline-flex; align-items:center; gap:9px; color:var(--accent); font-size:18px; font-weight:750; letter-spacing:-.04em; }
   .auth-description { color:var(--muted); }
   .auth-shell > button { display:block; width:100%; margin:10px 0; }
   .auth-setup > label[for], .auth-setup > input { display:block; }

@@ -3,6 +3,9 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { WebRTCTransport } from './WebRTCTransport';
 import type { TransportMessage } from './transport';
 import { WebCryptoIdentity } from '$lib/identity/webcrypto';
+import { PostQuantumIdentity } from '$lib/identity/post-quantum';
+import { signCourier } from '$lib/node/courier-crypto';
+import { COURIER_PROTOCOL } from '$lib/node/courier-protocol.js';
 import { getAccountId } from '$lib/addressing/address';
 import { bytesToHex } from '$lib/message/encoding';
 import { registrationProofBytes } from './registration-proof.js';
@@ -313,6 +316,31 @@ describe('WebRTC peer session', () => {
     reply!('a'.repeat(32), '{}'); expect(ws.sent.at(-1)).toMatchObject({ type: 'courier_receipt', to: courier.address, id: 'a'.repeat(32) });
     const count = ws.sent.length; await transport.disconnect(); reply!('a'.repeat(32), '{}'); expect(ws.sent).toHaveLength(count);
   });
+  it('relays actual V2 node proofs and V2 recipient receipts within the server limit', async () => {
+    const node = new PostQuantumIdentity(), recipient = new PostQuantumIdentity();
+    const nodeKey = (await node.create()).publicKey, publicKey = (await recipient.create()).publicKey;
+    const nodeAddress = await getAccountId(bytesToHex(nodeKey)), address = await getAccountId(bytesToHex(publicKey));
+    const transport = new WebRTCTransport(); let reply: CourierReply | undefined;
+    const deliveries = vi.fn(); transport.onCourier((data, cb) => { deliveries(data); reply = cb; });
+    try {
+      await transport.init(address,{publicKey,sign: bytes => recipient.sign(bytes)});
+      const ws = FakeWebSocket.instances[0], id = crypto.randomUUID();
+      const hop = await signCourier('hop',{protocol:COURIER_PROTOCOL,courier:nodeAddress,id,digest:'a'.repeat(64)},node);
+      expect(JSON.stringify(hop).length).toBeGreaterThan(2048);
+      ws.emit({type:'courier_delivery',from:nodeAddress,to:address,job:{body:{courier:nodeAddress,to:address}},hop});
+      await vi.waitFor(() => expect(deliveries).toHaveBeenCalledTimes(1));
+      const receipt = JSON.stringify(await signCourier('receipt',{protocol:COURIER_PROTOCOL,from:address,to:nodeAddress,id,digest:'a'.repeat(64)},recipient));
+      expect(receipt.length).toBeGreaterThan(2048);
+      reply!(id.replaceAll('-',''),receipt);
+      expect(ws.sent.at(-1)).toMatchObject({type:'courier_receipt',to:nodeAddress,receipt});
+      const count = ws.sent.length;
+      reply!(id.replaceAll('-',''),'x'.repeat(16385)); expect(ws.sent).toHaveLength(count);
+      ws.emit({type:'courier_delivery',from:nodeAddress,to:address,job:{body:{courier:nodeAddress,to:address}},hop:{oversize:'x'.repeat(16385)}});
+      expect(deliveries).toHaveBeenCalledTimes(1);
+      await transport.disconnect(); reply!(id.replaceAll('-',''),receipt); expect(ws.sent).toHaveLength(count);
+    } finally { await transport.disconnect(); node.dispose(); recipient.dispose(); }
+  });
+
   it('negotiates attachment pulls and binds each reply to the node, part, nonce and live socket', async () => {
     const identity = new WebCryptoIdentity(); const { publicKey } = await identity.create(); const address = await getAccountId(bytesToHex(publicKey));
     const nodeIdentity = new WebCryptoIdentity(); const nodeAddress = await getAccountId(bytesToHex((await nodeIdentity.create()).publicKey));
@@ -497,6 +525,25 @@ describe('WebRTC peer session', () => {
     channel.drain();
     await pending;
     expect(channel.sent).toHaveLength(1);
+    await transport.disconnect();
+  });
+
+  it('retires a channel that stays open but stops draining, allowing a fresh connection', async () => {
+    vi.useFakeTimers();
+    const transport = new WebRTCTransport();
+    await transport.init('rAlice');
+    await transport.connect({ address: 'rPeer', transport: 'webrtc', lastSeen: 0 });
+    const pc = FakePeerConnection.instances[0], left = vi.fn();
+    transport.onPeerChange((_peer, event) => { if (event === 'left') left(); });
+    pc.channel.open(); pc.channel.bufferedAmount = 600 * 1024;
+    const rejection = expect(transport.send(message)).rejects.toThrow('channel_buffer_timeout');
+    await vi.advanceTimersByTimeAsync(30_000); await rejection;
+    expect(pc.connectionState).toBe('closed'); expect(left).toHaveBeenCalledTimes(1);
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(FakePeerConnection.instances).toHaveLength(2);
+    FakePeerConnection.instances[1].channel.open();
+    await transport.send(message);
+    expect(FakePeerConnection.instances[1].channel.sent).toHaveLength(1);
     await transport.disconnect();
   });
 

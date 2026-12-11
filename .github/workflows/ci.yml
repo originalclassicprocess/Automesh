@@ -96,6 +96,9 @@ jobs:
           cache: npm
       - run: npm ci --ignore-scripts
       - run: npm install --prefix .release/browser-qa --no-save --no-package-lock --ignore-scripts playwright-core@1.62.1
-      - run: node .release/browser-qa/node_modules/playwright-core/cli.js install chromium webkit
+      - run: node .release/browser-qa/node_modules/playwright-core/cli.js install chromium webkit firefox
       - name: Hybrid identity, direct session, node HPKE, MLS and radio delegation
         run: node scripts/test-post-quantum-browser.mjs .release/browser-qa/node_modules
+
+      - name: V2 files and text between Chromium and Firefox without nodes
+        run: node scripts/test-p2p-file-browser.mjs .release/browser-qa/node_modules --firefox

@@ -14,6 +14,7 @@ import { testProtector } from './test-protection.fixture.js';
 const secretProtector = testProtector();
 import { createSignalingServer } from '../signaling.js';
 import { PostQuantumIdentity } from '$lib/identity/post-quantum';
+import { WebRTCTransport } from '$lib/transport/WebRTCTransport';
 import { accountIdFromPublicKey } from '$lib/addressing/account-id.js';
 import { registrationProofBytes } from '$lib/transport/registration-proof.js';
 import { CourierController, type CourierDelivery, type CourierReply } from '$lib/node/courier-controller';
@@ -29,6 +30,7 @@ import { signedNodeRequest } from '$lib/node/client';
 import { emptySessionChats, ensureConversation, receiveMessage, recordSentMessage, setContactState, setDeliveryStatus } from '$lib/chat/session-chats';
 import { deriveChatStoreKey, sealChatData, openSealedChatData, type LocalChatData } from '$lib/chat/local-store';
 const nativeFetch = globalThis.fetch;
+const browserTransports: WebRTCTransport[] = [];
 let directory = ''; let node: Awaited<ReturnType<typeof createHomeNode>> | undefined;
 let relay: ReturnType<typeof createSignalingServer> | undefined; const sockets: WebSocket[] = []; const workers: CourierController[] = [];
 async function account() { const identity = new PostQuantumIdentity(); const seed = crypto.getRandomValues(new Uint8Array(32)); await identity.fromSeed(seed);
@@ -101,6 +103,7 @@ function attachFileReceiver(ws: WebSocket, worker: CourierController, failures: 
   }); return deliveries;
 }
 afterEach(async () => {
+  await Promise.all(browserTransports.splice(0).map(t => t.disconnect()));
   const previous = workers.splice(0); for (const worker of previous) worker.stop(); await Promise.all(previous.map(w => w.settled()));
   for (const socket of sockets.splice(0)) socket.terminate(); await node?.close(); node = undefined;
   if (relay) await new Promise<void>(resolve => relay!.close(() => resolve())); relay = undefined;
@@ -245,9 +248,19 @@ describe('outgoing courier with authenticated LAN upload and real internet-relay
     await expect(signedNodeRequest(endpoint.url, endpoint.nodeId, evil.identity, evil.address, '/outbox/file/part', { id: manifest.attachment.id, index: 0, cipher: 'aaaa' }, new AbortController().signal)).rejects.toThrow('not_member');
     a.worker.stop(); await node!.close(); node = undefined; endpoint = await start(relayUrl, endpoint.port);
     await vi.waitFor(() => expect(node!.courier.stats().routes[route]).toBe('connected'));
-    const ws = await register(route === 'lan' ? `ws://127.0.0.1:${endpoint.port}/signal` : relayUrl, bob), failures: unknown[] = [];
-    const deliveries = attachFileReceiver(ws, b.worker, failures);
+    // Exercise the real browser ingress/receipt adapter as well as the runtime.
+    // Raw WebSocket helpers bypassed its old 2 KiB limit on hybrid node proofs.
+    vi.stubGlobal('WebSocket', WebSocket);
+    const transport = new WebRTCTransport(route === 'lan' ? `ws://127.0.0.1:${endpoint.port}/signal` : relayUrl);
+    browserTransports.push(transport);
+    const failures: unknown[] = [], deliveries: CourierDelivery[] = [];
+    transport.onCourier((data, reply) => {
+      deliveries.push(data);
+      void b.worker.receive(data, reply).catch(error => failures.push(error));
+    });
+    await transport.init(bob.address,{publicKey:await bob.identity.getPublicKeyBytes(),sign:bytes=>bob.identity.sign(bytes)});
     await vi.waitFor(() => expect(b.state().incomingFiles).toHaveLength(1)); await b.worker.poll();
+    expect(JSON.stringify(deliveries[0].hop).length).toBeGreaterThan(2048);
     expect(b.parts.size).toBe(0); expect(node!.courier.stats().messages).toBe(1); expect(b.state().keys).toHaveLength(8-1);
     b.reload(); expect(restoreCourierState(b.state()).incomingFiles[0].manifest.offer.size).toBe(bytes.length);
     b.acceptFiles(true); await b.worker.poll();

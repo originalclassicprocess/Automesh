@@ -15,3 +15,8 @@ export function sourceChecksumMatches(bytes, expected) {
     return text.includes('\r\n') && hash(text.replaceAll('\r\n', '\n')) === expected;
   } catch { return false; }
 }
+
+/** Public brand binaries are byte-exact; textual source remains canonical LF. */
+export function sourceFileChecksum(path, bytes) {
+  return /^assets\/brand\/automesh(?:-node)?(?:-256)?\.(?:ico|png)$/.test(path) ? hash(bytes) : canonicalSourceChecksum(bytes);
+}

@@ -13,7 +13,7 @@ try { await lstat(output); throw new Error('Output must be a new directory; neve
 catch (error) { if (error.code !== 'ENOENT') throw error; }
 // Explicit source allowlist. Never export local configs, .git, caches, keys,
 // credentials, queue data, runtimes or previous build/download directories.
-const allowed = ['package.json', 'package-lock.json', '.gitignore', 'LICENSE', 'README.md', 'README.ru.md', 'CHANGELOG.md', 'HISTORY.md', 'CONTRIBUTING.md', 'SECURITY.md', 'SECURITY.ru.md', 'THIRD_PARTY_NOTICES.md', 'app.cjs', 'packages', 'adapters', 'scripts', 'test', 'docs', '.github', 'ui'];
+const allowed = ['package.json', 'package-lock.json', '.gitignore', 'LICENSE', 'README.md', 'README.ru.md', 'CHANGELOG.md', 'HISTORY.md', 'CONTRIBUTING.md', 'SECURITY.md', 'SECURITY.ru.md', 'THIRD_PARTY_NOTICES.md', 'app.cjs', 'packages', 'adapters', 'scripts', 'test', 'docs', '.github', 'ui', 'assets/brand'];
 const paths = [];
 async function enumerate(path) {
   const info = await lstat(join(source, path));

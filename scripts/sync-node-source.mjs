@@ -1,7 +1,7 @@
 import { lstat, mkdir, mkdtemp, readFile, readdir, copyFile, writeFile } from 'node:fs/promises';
 import { resolve, join, dirname, relative, isAbsolute } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { canonicalSourceChecksum } from './source-checksum.mjs';
+import { sourceFileChecksum } from './source-checksum.mjs';
 import { execFileSync } from 'node:child_process';
 const root = fileURLToPath(new URL('../', import.meta.url)), target = join(root, 'nodes');
 const args = process.argv.slice(2);
@@ -13,7 +13,7 @@ if (!/^[a-f0-9]{40}$/.test(commit) || git('status', '--porcelain') ||
     git('remote', 'get-url', 'origin') !== `https://github.com/${repository}.git`) throw new Error('Clean canonical public checkout required');
 const overlap = relative(target, source);
 if (!overlap || (!overlap.startsWith('..') && !isAbsolute(overlap))) throw new Error('Source must be an independent checkout');
-const allowed = ['package.json', 'package-lock.json', '.gitignore', 'LICENSE', 'README.md', 'README.ru.md', 'CHANGELOG.md', 'HISTORY.md', 'CONTRIBUTING.md', 'SECURITY.md', 'SECURITY.ru.md', 'THIRD_PARTY_NOTICES.md', 'app.cjs', 'packages', 'adapters', 'scripts', 'test', 'docs', '.github', 'ui'];
+const allowed = ['package.json', 'package-lock.json', '.gitignore', 'LICENSE', 'README.md', 'README.ru.md', 'CHANGELOG.md', 'HISTORY.md', 'CONTRIBUTING.md', 'SECURITY.md', 'SECURITY.ru.md', 'THIRD_PARTY_NOTICES.md', 'app.cjs', 'packages', 'adapters', 'scripts', 'test', 'docs', '.github', 'ui', 'assets/brand'];
 const paths = [];
 async function walk(path) {
   const info = await lstat(join(source, path)); if (info.isSymbolicLink()) throw new Error('source_symlink');
@@ -28,7 +28,7 @@ await mkdir(join(root, '.release'), { recursive: true });
 const backup = await mkdtemp(join(root, '.release/node-source-backup-'));
 const files = []; let changed = 0;
 for (const path of paths.sort()) {
-  const bytes = await readFile(join(source, path)), hash = canonicalSourceChecksum(bytes);
+  const bytes = await readFile(join(source, path)), hash = sourceFileChecksum(path, bytes);
   let previous;
   try {
     // Reject destination links as well. Never follow one while backing up or overwriting.
@@ -36,7 +36,7 @@ for (const path of paths.sort()) {
     for (const part of path.split('/')) { current = join(current, part); if ((await lstat(current)).isSymbolicLink()) throw new Error('destination_symlink'); }
     previous = await readFile(join(target, path));
   } catch (error) { if (error.code !== 'ENOENT') throw error; }
-  if (!previous || canonicalSourceChecksum(previous) !== hash) {
+  if (!previous || sourceFileChecksum(path, previous) !== hash) {
     if (previous) { await mkdir(dirname(join(backup, path)), { recursive: true }); await copyFile(join(target, path), join(backup, path)); }
     await mkdir(dirname(join(target, path)), { recursive: true }); await copyFile(join(source, path), join(target, path)); changed++;
   }

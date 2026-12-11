@@ -1,3 +1,4 @@
+import { waitForBrowserTestServer } from './browser-test-server.mjs';
 // Fresh isolated browser contexts and public synthetic seed bytes only.
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
@@ -13,7 +14,7 @@ const vite = spawn(process.execPath, [resolve(root, 'node_modules/vite/bin/vite.
 vite.stderr.pipe(process.stderr);
 const results = [];
 try {
-  await Promise.race([once(vite.stdout, 'data'), once(vite, 'exit').then(() => { throw Error('Vite exited'); })]);
+ await waitForBrowserTestServer(vite, origin);
   for (const engine of [chromium, webkit]) {
     if (engine === webkit && !existsSync(webkit.executablePath())) throw Error('WebKit is required for the post-quantum browser check');
     const executablePath = engine === chromium ? [chromium.executablePath(), 'C:/Program Files (x86)/Microsoft/Edge/Application/msedge.exe'].find(existsSync) : undefined;

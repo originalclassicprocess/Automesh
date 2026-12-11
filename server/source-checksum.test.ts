@@ -1,8 +1,14 @@
 import { describe, expect, it } from 'vitest';
 import { createHash } from 'node:crypto';
-import { canonicalSourceChecksum, sourceChecksumMatches } from '../scripts/source-checksum.mjs';
+import { canonicalSourceChecksum, sourceChecksumMatches, sourceFileChecksum } from '../scripts/source-checksum.mjs';
 const sha = (value: string | Uint8Array) => createHash('sha256').update(value).digest('hex');
 describe('canonical source checksum', () => {
+  it('hashes only approved public brand binaries as exact bytes', () => {
+    const bytes = new Uint8Array([0xff,13,10]);
+    expect(sourceFileChecksum('assets/brand/automesh-node.ico',bytes)).toBe(sha(bytes));
+    expect(sourceFileChecksum('assets/brand/automesh-256.png',bytes)).toBe(sha(bytes));
+    expect(() => sourceFileChecksum('adapters/windows/code.js',bytes)).toThrow();
+  });
   it('records the same inventory on Windows and Linux while retaining BOM/content distinctions', () => {
     const encode = (text: string) => new TextEncoder().encode(text);
     expect(canonicalSourceChecksum(encode('a\r\nb\r\n'))).toBe(sha('a\nb\n'));

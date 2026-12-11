@@ -12,7 +12,10 @@ const SHELL_URL = `${base}/`;
 const PUBLIC_ASSETS = files.filter((path) =>
   path.endsWith('/manifest.webmanifest') ||
   path.endsWith('/icon-192.png') ||
-  path.endsWith('/icon-512.png')
+  path.endsWith('/icon-512.png') ||
+  path.endsWith('/icon-maskable-512.png') ||
+  path.endsWith('/notification-badge.png') ||
+  path.endsWith('/brand/automesh.svg')
 );
 // Optional AI engine binaries are large. Never make installing/updating the
 // messenger download them; retain immutable engine files when actually used.

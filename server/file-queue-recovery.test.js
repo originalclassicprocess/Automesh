@@ -21,7 +21,7 @@ const bodies = tree.statements.filter(n=>ts.isFunctionDeclaration(n)&&names.has(
 if (bodies.length !== names.size) throw Error('host_recovery_functions_missing');
 const host = ts.transpileModule(bodies.map(n=>n.getText(tree)).join('\n'),{compilerOptions:{target:ts.ScriptTarget.ES2022,module:ts.ModuleKind.None}}).outputText;
 const deferred = () => { let release; const promise = new Promise(resolve=>{release=resolve;}); return {promise,release}; };
-async function fixture(count=8) {
+async function fixture(count=8,flow=false) {
   const bytes = Array.from({length:count},(_,i)=>new Uint8Array(FILE_CHUNK_BYTES*3+17).fill(i+1));
   const messages = await Promise.all(bytes.map(async(data,i)=>{const id=crypto.randomUUID();return {id,from:'sender',direction:'incoming',timestamp:i+1,text:'',fileStatus:'offered',
     file:{id,name:`${i}.bin`,mime:'application/octet-stream',size:data.length,sha256:await sha256Hex(data)}};}));
@@ -45,7 +45,7 @@ async function fixture(count=8) {
   messages.forEach((m,i)=>sender.sessionFiles.set(m.id,bytes[i]));
   function track(p){jobs.add(p);void p.finally(()=>jobs.delete(p));}
   function connect(){
-    const senderChat={sendFileChunk:async(id,index,chunk,_peer)=>{
+    const senderChat={supportsFileFlow:()=>flow,sendFileChunk:async(id,index,chunk,_peer)=>{
       await new Promise(resolve=>setTimeout(resolve,slow));
       if(sender.chat!==senderChat||receiver.chat!==receiverChat)throw Error('disconnected');
       await receiver.receiveFileChunk('peer',id,index,chunk,receiverChat);
@@ -93,7 +93,7 @@ describe('direct file queue recovery in the application host',()=>{
     await Promise.allSettled([...f.jobs]);
   });
   it('holds a slot through the final hash/storage commit and cannot start a third file',async()=>{
-    const f=await fixture(3),gate=deferred(),r=f.receiver;
+    const f=await fixture(3,true),gate=deferred(),r=f.receiver;
     const write=r.storeFileBytes;r.storeFileBytes=vi.fn(async(...args)=>{await gate.promise;return write(...args);});
     await r.acceptFile('peer',f.messages[0].id);await r.acceptFile('peer',f.messages[1].id);
     await vi.waitFor(()=>expect(r.storeFileBytes).toHaveBeenCalledTimes(2));
@@ -101,8 +101,8 @@ describe('direct file queue recovery in the application host',()=>{
     expect(r.incomingFiles.has(`peer:${f.messages[2].id}`)).toBe(false);
     gate.release();await Promise.allSettled([...f.jobs]);expect(r.receiveSlots.size).toBe(0);
   });
-  it('finishes a slow 12-file queue after repeated disconnections/lock restores without manual accepts or duplicates',async()=>{
-    const f=await fixture(12);f.setSlow(5);
+  it.each([false,true])('finishes a slow 12-file queue after repeated disconnections/lock restores (receiver flow: %s)',async(flow)=>{
+    const f=await fixture(12,flow);f.setSlow(5);
     for(let cycle=0;cycle<5;cycle++){
       await f.pulse();await f.pulse();
       for(const c of [f.sender,f.receiver]){

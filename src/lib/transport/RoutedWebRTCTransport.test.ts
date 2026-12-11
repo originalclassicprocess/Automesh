@@ -25,6 +25,7 @@ class FakeNode {
   sent: TransportMessage[] = [];
   connections = new Set<string>();
   rejected = false;
+  sendError = '';
   intro = false;
   private introductions = new Set<(event:IntroductionWire)=>void>();
   supportsIntroduction(){return this.intro && this.status==='connected';}
@@ -69,6 +70,7 @@ class FakeNode {
     }
   }
   async send(message: TransportMessage) {
+    if (this.sendError) throw new Error(this.sendError);
     if (!this.connections.has(message.to)) throw new Error('channel_closed');
     this.sent.push(message);
     const target = this.fabric.accounts.get(`${this.endpoint.url}|${message.to}`);
@@ -112,6 +114,19 @@ const message = (from: string, to: string): TransportMessage => ({ from, to, pay
   signature: new Uint8Array(), timestamp: 1, messageId: 'sample', ttl: 1 });
 
 describe('per-peer network routes', () => {
+  it('drops a failed send route without replaying old ciphertext, then reconnects', async () => {
+    vi.useFakeTimers();
+    const fabric = new Fabric(), a = fabric.router([internet]), b = fabric.router([internet]);
+    await a.init('alice'); await b.init('bob'); await a.connect(peer('bob'));
+    const node = fabric.created.find(n => n.address === 'alice')!;
+    node.sendError = 'channel_buffer_timeout';
+    await expect(a.send(message('alice','bob'))).rejects.toThrow('channel_buffer_timeout');
+    expect(await a.discover()).toEqual([]); expect(node.sent).toHaveLength(0);
+    node.sendError = ''; await vi.advanceTimersByTimeAsync(2000);
+    expect((await a.discover()).map(p => p.address)).toEqual(['bob']);
+    expect(node.sent).toHaveLength(0);
+    await a.send(message('alice','bob')); expect(node.sent).toHaveLength(1);
+  });
   it('isolates service introductions from direct peer presence and releases them when a listener closes',async()=>{
     const fabric=new Fabric(),a=fabric.router([internet]),b=fabric.router([internet]);
     await a.init('alice');await b.init('bob');fabric.created.forEach(n=>{n.intro=true;});

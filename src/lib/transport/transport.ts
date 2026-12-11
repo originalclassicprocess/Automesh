@@ -160,6 +160,8 @@ export interface Transport {
   // Current chat requires reliable, ordered delivery per peer. Future radio adapters
   // must provide framing/reassembly and ordering, not just implement this shape.
   send(message: TransportMessage): Promise<void>;
+  // Retire an unresponsive attempt. Plaintext outboxes retry after authentication.
+  recoverPeer?(peerAddress: string): void;
 
   // Подписаться на входящие сообщения
   onMessage(cb: (message: TransportMessage) => void): void;
