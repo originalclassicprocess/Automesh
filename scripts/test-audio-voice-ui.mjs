@@ -13,7 +13,7 @@ const vite=spawn(process.execPath,[resolve(root,'node_modules/vite/bin/vite.js')
 try{
  await waitForBrowserTestServer(vite, origin);
  for(const [engine,width] of [[chromium,320],[webkit,390]].filter(([e])=>!process.env.AUDIO_ENGINE||e.name()===process.env.AUDIO_ENGINE)){
-  const browser=await engine.launch(engine===chromium?{...(process.platform==='win32'?{executablePath:'C:/Program Files (x86)/Microsoft/Edge/Application/msedge.exe'}:{}),args:['--autoplay-policy=no-user-gesture-required']}:{});
+  const browser=await engine.launch(engine===chromium?{...(process.platform==='win32'?{executablePath:process.env.AUTOMESH_CHROMIUM_EXECUTABLE||'C:/Program Files (x86)/Microsoft/Edge/Application/msedge.exe'}:{}),args:['--autoplay-policy=no-user-gesture-required']}:{});
   try{
    const context=await browser.newContext({locale:'ru-RU',viewport:{width,height:950},isMobile:width<500,hasTouch:true});
    await context.routeWebSocket('**/*',socket=>socket.close());await context.route('**/*',route=>new URL(route.request().url()).origin===origin?route.continue():route.abort());
@@ -59,7 +59,7 @@ try{
    if(!mediaSupported&&process.env.AUDIO_REQUIRE_MEDIA==='1')throw Error('Required baseline audio decoder unavailable');
    if(!mediaSupported){
     const voice=page.locator('[data-chat-message-id="'+expected.voiceId+'"] .voice-audio');await voice.waitFor();assert.equal(await voice.locator('.waveform rect').count(),48);await overflow();
-    await page.locator('.audio-track-button').filter({hasText:'Personal-track.wav'}).click();await page.locator('.audio-bar .bar-open').click({force:true});await page.getByRole('dialog',{name:'Очередь воспроизведения'}).waitFor();await page.getByRole('dialog').getByRole('button',{name:'Закрыть',exact:true}).click();
+    await page.locator('.audio-track-button').filter({hasText:'Personal-track.wav'}).click();await page.locator('.audio-bar .track strong').click({force:true});await page.getByRole('dialog',{name:'Очередь воспроизведения'}).waitFor();await page.getByRole('dialog').getByRole('button',{name:'Закрыть',exact:true}).click();
     await page.locator('.chat-back:visible, .heading>button:first-child:visible').first().click();await nav.getByRole('button').filter({hasText:'Audio group'}).click();await page.locator('.audio-track-button').filter({hasText:'Group-track.wav'}).waitFor();await page.locator('.voice-audio').first().waitFor();
     for(const w of [320,390,1100]){await page.setViewportSize({width:w,height:950});await overflow();}await page.screenshot({path:resolve(output,engine.name()+'-layout.png')});
     await page.evaluate(async()=>{const {setLanguage}=await import('/src/lib/i18n/language.ts');setLanguage('en');});assert(await page.locator('.voice-audio').getAttribute('aria-label').then(v=>v.startsWith('Voice message from ')));
@@ -68,8 +68,15 @@ try{
    const music=page.locator('.audio-track-button').filter({hasText:'Personal-track.wav'});await music.click();
    const bar=page.getByRole('region',{name:'Аудиоплеер'});await bar.waitFor();await page.waitForTimeout(600);if(await bar.getByRole('status').filter({hasText:'Нажмите ▶'}).count()){console.log(engine.name()+' requires explicit playback gesture after asynchronous file loading');await music.click();}try{await page.waitForFunction(()=>{const a=document.querySelector('.audio-bar audio');return a&&!a.paused&&a.currentTime>0;});}catch(error){console.log(await page.evaluate(()=>{const a=document.querySelector('.audio-bar audio');return {paused:a?.paused,ready:a?.readyState,error:a?.error?.message,bar:document.querySelector('.audio-bar')?.textContent};}));throw error;}
    await music.click();assert(await bar.locator('audio').evaluate(a=>a.paused));await music.click();await page.waitForFunction(()=>!document.querySelector('.audio-bar audio').paused);
-   await bar.getByRole('button',{name:'Выключить звук',exact:true}).click();assert(await bar.locator('audio').evaluate(a=>a.muted));await bar.getByRole('button',{name:'Включить звук',exact:true}).click();
-   await bar.locator('.track strong').click({force:true});await page.getByRole('dialog',{name:'Очередь воспроизведения'}).waitFor();await page.getByLabel('Громкость',{exact:true}).fill('0.4');assert(Math.abs(await bar.locator('audio').evaluate(a=>a.volume)-.4)<.02);
+   await page.locator('.chat-back:visible, .heading>button:first-child:visible').first().click();await nav.waitFor();
+   await bar.getByRole('button',{name:'Громкость',exact:true}).click();const volumePopup=page.locator('.volume-popover:popover-open');await volumePopup.waitFor();
+   assert((await volumePopup.boundingBox()).y>=(await bar.boundingBox()).y+(await bar.boundingBox()).height);
+   await volumePopup.getByRole('slider',{name:'Громкость',exact:true}).fill('0.35');assert(Math.abs(await bar.locator('audio').evaluate(a=>a.volume)-.35)<.02);
+   await volumePopup.getByRole('button',{name:'Выключить звук',exact:true}).click();assert(await bar.locator('audio').evaluate(a=>a.muted));await volumePopup.getByRole('button',{name:'Включить звук',exact:true}).click();
+   await page.screenshot({path:resolve(output,engine.name()+'-volume-'+width+'.png')});
+   await page.keyboard.press('Escape');await volumePopup.waitFor({state:'hidden'});await nav.getByTitle(expected.peer,{exact:true}).click();
+   await page.screenshot({path:resolve(output,engine.name()+'-volume-'+width+'.png')});
+   await bar.locator('.track strong').click({force:true});await page.getByRole('dialog',{name:'Очередь воспроизведения'}).waitFor();await page.getByRole('dialog',{name:'Очередь воспроизведения'}).getByRole('slider',{name:'Громкость',exact:true}).fill('0.4');assert(Math.abs(await bar.locator('audio').evaluate(a=>a.volume)-.4)<.02);
    await page.getByRole('dialog').getByRole('button',{name:'Закрыть',exact:true}).click();await bar.locator('.timeline small').click({force:true});await page.getByRole('dialog',{name:'Очередь воспроизведения'}).waitFor();await page.getByRole('dialog').getByRole('button',{name:'Закрыть',exact:true}).click();
    const voice=page.locator('[data-chat-message-id="'+expected.voiceId+'"] .voice-audio');await voice.getByRole('button').click();await page.waitForFunction(()=>document.querySelector('.audio-bar audio').paused);assert.equal(await voice.locator('.waveform rect').count(),48);await voice.getByRole('button').click();
    await overflow();await page.screenshot({path:resolve(output,engine.name()+'-personal-'+width+'.png')});
@@ -86,6 +93,13 @@ try{
    // Wait for the second playable message in the transcript, excluding the preview.
    const sentVoice=page.locator('[data-chat-message-id] .voice-audio').nth(1);await sentVoice.waitFor();assert.equal(await sentVoice.locator('.waveform rect').count(),48,'sent group voice waveform missing');
    for(const w of [320,390,1100]){await page.setViewportSize({width:w,height:950});await overflow();}
+   // Model the iOS read-only volume API while retaining real mute behavior.
+   await bar.getByRole('button',{name:'Остановить и закрыть аудиоплеер',exact:true}).click();
+   await page.evaluate(()=>Object.defineProperty(HTMLMediaElement.prototype,'volume',{configurable:true,get(){return 1;},set(){}}));
+   await groupMusic.click();await bar.waitFor();await bar.getByRole('button',{name:'Громкость',exact:true}).click();
+   const restricted=page.locator('.volume-popover:popover-open');assert(await restricted.getByRole('slider',{name:'Громкость',exact:true}).isDisabled());await restricted.getByText('Громкость регулируется кнопками устройства.',{exact:true}).waitFor();
+   await restricted.getByRole('button',{name:'Выключить звук',exact:true}).click();assert(await bar.locator('audio').evaluate(a=>a.muted));await restricted.getByRole('button',{name:'Включить звук',exact:true}).click();assert.equal(await bar.locator('audio').evaluate(a=>a.muted),false);
+   await page.keyboard.press('Escape');
    assert.deepEqual(errors,[]);await context.close();console.log(engine.name()+' PASS: actual personal/group music pause/resume, queue by title/time, mute+volume, voice focus+waveform, real MediaRecorder synthetic microphone preview/send, 320/390/1100 no overflow/errors');
   }finally{await browser.close();}
  }

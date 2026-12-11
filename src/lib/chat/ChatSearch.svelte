@@ -1,8 +1,11 @@
 <script lang="ts">
+  import ChatIcon from './ChatIcon.svelte';
+  import { dismissSearch } from './search-dismiss';
   import { tr as i18n } from '$lib/i18n/language';
   import type { ChatEntry } from './session-chats';
   import { searchMessages,type SearchKind } from './chat-search';
-  let { messages, onJump, onClose, focus = false }: { messages: ChatEntry[]; onJump(id: string): void; onClose(): void; focus?: boolean } = $props();
+  let { messages, onJump, onClose, onDismiss=onClose, focus = false }: { messages: ChatEntry[]; onJump(id: string): void; onClose(): void; onDismiss?:()=>void; focus?: boolean } = $props();
+  let filtersOpen=$state(false);
   let query = $state(''), date = $state(''), index = $state(-1),kind=$state<SearchKind>('all');
   const matches = $derived(searchMessages(messages, query, date,kind));
   function move(offset: number) {
@@ -22,14 +25,17 @@
     return { destroy() { form.removeEventListener('keydown', dismiss); } };
   }
 </script>
-<form class="chat-search" use:manageKeys aria-label={$i18n.text("Поиск в переписке")} onsubmit={event => { event.preventDefault(); move(1); }}>
+<form class="chat-search" use:manageKeys use:dismissSearch={onDismiss} aria-label={$i18n.text("Поиск в переписке")} onsubmit={event => { event.preventDefault(); move(1); }}>
   <input type="search" aria-label={$i18n.text("Текст сообщения")} placeholder={$i18n.text("Найти в чате…")} bind:value={query} oninput={() => index = -1} />
+  <button type="button" onclick={()=>filtersOpen=!filtersOpen} aria-expanded={filtersOpen} aria-label={$i18n.text('Фильтры поиска')}><ChatIcon name="search"/></button>
+  {#if filtersOpen}
   <input type="date" aria-label={$i18n.text("Дата сообщения")} bind:value={date} onchange={() => index = -1} />
   <select aria-label={$i18n.text('Тип содержимого')} bind:value={kind} onchange={()=>index=-1}>
     <option value="all">{$i18n.text('Всё')}</option><option value="images">{$i18n.text('Фото')}</option><option value="videos">{$i18n.text('Видео')}</option><option value="audio">{$i18n.text('Аудио')}</option><option value="files">{$i18n.text('Файлы')}</option><option value="links">{$i18n.text('Ссылки')}</option>
   </select>
+  {/if}
   <div class="results">
-    <small role="status">{matches.length ? `${Math.min(Math.max(0,index) + 1, matches.length)} / ${matches.length}` : query || date || kind!=='all' ? $i18n.text("Не найдено") : $i18n.text("Текст или дата")}</small>
+    <small role="status">{matches.length ? `${Math.min(Math.max(0,index) + 1, matches.length)} / ${matches.length}` : query || date || kind!=='all' ? $i18n.text("Не найдено") : ''}</small>
     <button type="button" onclick={() => move(-1)} disabled={!matches.length} aria-label={$i18n.text("Предыдущее совпадение")}>↑</button>
     <button type="submit" disabled={!matches.length} aria-label={$i18n.text("Перейти к совпадению")}>↓</button>
     <button type="button" onclick={onClose} aria-label={$i18n.text("Закрыть поиск")}>✕</button>

@@ -631,12 +631,15 @@
 
 <div class="chat-heading group-heading">
   <button type="button" class="chat-back" onclick={back} disabled={voiceBusy || busy} aria-label={$i18n.text('Все чаты')}>←</button>
+  <div class="chat-heading-body">
   {#if room.mls || !owner}
     <button type="button" class="peer-heading" onclick={() => { membersOpen = true; failed = false; editingSettings=false; }} disabled={blocked || voiceBusy}
       title={$i18n.text('Участники группы')} aria-label={$i18n.text('Участники группы')}>{@render groupHeading()}</button>
   {:else}
     <div class="peer-heading">{@render groupHeading()}</div>
   {/if}
+  <TransferBadges dense messages={transfers} onJump={id=>showOriginal(id,'instant')} />
+  </div>
   <div class="chat-heading-actions">
   <div class="chat-heading-secondary">
   {#if notificationControls}{@render notificationControls()}{/if}
@@ -647,7 +650,7 @@
   </div>
   <div class="chat-heading-primary">
   {#if room.mls || room.historyOnly}
-    <button type="button" class="select-messages-button" bind:this={searchButton} onclick={toggleSearch} aria-expanded={searchOpen} disabled={blocked || selecting}
+    <button type="button" class="select-messages-button" data-search-toggle bind:this={searchButton} onclick={toggleSearch} aria-expanded={searchOpen} disabled={blocked || selecting}
       aria-label={$i18n.text('Поиск в чате')} title={$i18n.text('Поиск по тексту или дате')}><ChatIcon name="search" /></button>
     <button type="button" class="select-messages-button" onclick={() => selecting ? exitSelection() : beginSelection()}
       aria-pressed={selecting} disabled={blocked || busy}
@@ -657,9 +660,8 @@
   </div>
 </div>
 {#if searchOpen}
-  <ChatSearch messages={searchable} focus onJump={id => showOriginal(id, 'instant')} onClose={() => closeSearch()} />
+  <ChatSearch messages={searchable} focus onJump={id => showOriginal(id, 'instant')} onClose={() => closeSearch()} onDismiss={() => closeSearch(false)} />
 {/if}
-<TransferBadges messages={transfers} onJump={id=>showOriginal(id,'instant')} />
 {#if selecting}
   <div class="group-selection-row">
     <MessageSelectionBar messages={timeline} {selected} busy={busy || blocked}

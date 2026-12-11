@@ -46,6 +46,9 @@ import { groupMessageControls } from '$lib/groups/message-controls';
 import { pruneGroupDeliveries } from '$lib/groups/local-delivery-cleanup';
 import type { FileProgress } from '$lib/chat/transfer-progress';
 import { ComposerInput } from '$lib/chat/composer-input';
+import SearchFilters from '$lib/chat/SearchFilters.svelte';
+import { dismissSearch } from '$lib/chat/search-dismiss';
+import type { SearchKind } from '$lib/chat/chat-search';
 import { otherUnreadCount } from '$lib/chat/chat-header';
 import MessageCard from '$lib/chat/MessageCard.svelte';
 import ChatSearch from '$lib/chat/ChatSearch.svelte';
@@ -415,10 +418,12 @@ function closeBackupTask(){fullBackupOpen=false;backupTask='';backupPlan=undefin
 let backupDashboard = $state.raw<BackupDashboardState>(emptyBackupDashboard());
 let backupInventory = $state.raw<Coverage[]>([]), backupReading=$state(false), backupError=$state('');
 let backupRequest=0;
-let globalSearchOpen=$state(false);
+let globalSearchOpen=$state(false), globalSearchDate=$state(''), globalSearchKind=$state<SearchKind>('all'), globalSearchTotal=$state(0);
+const globalSearchActive=$derived.by(()=>!!chatSearch.trim()||!!globalSearchDate||globalSearchKind!=='all');
+function closeGlobalSearch(){globalSearchOpen=false;chatSearch='';globalSearchDate='';globalSearchKind='all';globalSearchTotal=0;}
 let nativeChatView:MeshtasticChannels|undefined=$state();
 let agentChatView:LocalAgentChat|undefined=$state();
-const globalSearchData=$derived.by(()=>(globalSearchOpen||chatSearch.trim()) ? chatSnapshot() : null);
+const globalSearchData=$derived.by(()=>globalSearchActive ? chatSnapshot() : null);
 async function saveBackupDashboard(next:BackupDashboardState):Promise<boolean>{
   if(!trustedSession||!chatStoreKey||screen!=='account')return false;
   const generation=authGeneration,previous=backupDashboard;
@@ -1129,6 +1134,7 @@ function receiveNativeStatus(node:number,update:ChannelStatus){
   meshtastic=channelMessageStatus(meshtastic,c.key,node,update.id,update.status,update.failure);saveNativeSoon();
 }
 function openNativeChannels(value?:string){
+  closeGlobalSearch();
   if(navigationBusy()||voiceBusy||!meshtastic.enabled&&!meshtastic.channels.some(c=>nativeToken(c)===value))return;
   localAgentOpen=false; selectedGroupId='';
   clearMediaPreview();selecting=false;messageTools=null;attachmentMenu=false;emojiOpen=false;nativeOpen=true;mobilePane='chat';
@@ -3400,6 +3406,7 @@ async function deleteAgentFile(id: string): Promise<boolean> {
 }
 
 function openLocalAgentChat(): void {
+  closeGlobalSearch();
   if (navigationBusy() || ephemeralOpening || !profileNetwork) return;
   restoreToChatList('agent','local');
   nativeOpen = false; localAgentOpen = true; selectedGroupId = '';
@@ -4724,6 +4731,7 @@ function resumeConnectedPeer(peer: string, active: ChatService, refreshKeys = fa
 }
 
 async function openConversation(peer: string) {
+  closeGlobalSearch();
   if(!pinBusy)editDraft=null;reactionTarget=null;
   if (ephemeralOpening || actionBusy) return;
   // Keep an unconfirmed recording with its original chat.
@@ -6450,6 +6458,7 @@ function finishNewChat(open?: () => void): void {
 }
 
 function openGroupChat(id: string): void {
+  closeGlobalSearch();
   if (navigationBusy() || ephemeralOpening || !trustedSession || !profileNetwork || !groupRooms.some(room => room.id === id && groupVisible(room))) return;
   nativeOpen = false; localAgentOpen = false; selectedGroupId = id;
   sessionChats = { ...sessionChats, activePeer: '' };
@@ -7702,13 +7711,11 @@ async function changePassword(): Promise<void> {
     </details>
   {/if}
   <div class="chat-layout" class:show-chat={mobilePane === 'chat'} class:show-list={mobilePane === 'list'}>
-    <nav class="conversation-list" aria-label={$i18n.text("Все чаты")}>
-      <ContactSearch onSearch={()=>globalSearchOpen=true} bind:query={chatSearch} ownId={address} knownIds={sessionChats.order} onOpen={(peer, route) => void addConversation(peer, route)} />
+    <nav use:dismissSearch={closeGlobalSearch} class="conversation-list" aria-label={$i18n.text("Все чаты")}>
+      <ContactSearch filtersOpen={globalSearchOpen} onToggleFilters={()=>globalSearchOpen=!globalSearchOpen} bind:query={chatSearch} ownId={address} knownIds={sessionChats.order} onOpen={(peer, route) => void addConversation(peer, route)} />
       <div class="conversation-items" class:with-new-chat={profileNetwork}>
-      {#if globalSearchOpen||chatSearch.trim()}
-        <button type="button" onclick={()=>{globalSearchOpen=false;chatSearch='';}}>{$i18n.text('Закрыть поиск')}</button>
-        <h4>{$i18n.text('Чаты и контакты')}</h4>
-      {/if}
+      {#if globalSearchOpen}<SearchFilters bind:date={globalSearchDate} bind:kind={globalSearchKind}/>{/if}
+      {#if globalSearchActive&&conversationItems.length}<h4>{$i18n.text('Чаты и контакты')}</h4>{/if}
       {#each conversationItems as item (`${item.kind}:${item.id}`)}
         {@const pinned = chatListPreferences.pinned.includes(chatListKey(item.kind,item.id))}
         {#if item.kind === 'agent'}
@@ -7746,11 +7753,11 @@ async function changePassword(): Promise<void> {
             muted={chatNotificationsMuted(notificationState,item.id,keyBudgetNow)} />
         {/if}
       {/each}
-      {#if (globalSearchOpen||chatSearch.trim())&&globalSearchData}
-        <GlobalSearch query={chatSearch} data={globalSearchData} self={address} onOpen={hit=>void openGlobalResult(hit)} />
+      {#if globalSearchActive&&globalSearchData}
+        <GlobalSearch date={globalSearchDate} kind={globalSearchKind} bind:total={globalSearchTotal} query={chatSearch} data={globalSearchData} self={address} onOpen={hit=>{closeGlobalSearch();void openGlobalResult(hit);}} />
       {/if}
       {#if meshtastic.enabled&&meshtastic.channels.some(c=>!nativeLive.includes(nativeToken(c))&&c.messages.length)}<label class="native-saved-toggle"><input type="checkbox" checked={meshtastic.showAll} onchange={e=>void setNativePreferences({showAll:e.currentTarget.checked}).catch(error=>status=error.message)}/>{$i18n.text('Все сохранённые радиоканалы')}</label>{/if}
-      {#if !conversationItems.length && !typedContact}<p>{$i18n.text(chatSearch?'Ничего не найдено.':'Пока нет собеседников.')}</p>{/if}
+      {#if !conversationItems.length && !typedContact && (!globalSearchActive||!globalSearchTotal)}<p>{$i18n.text(chatSearch?'Ничего не найдено.':'Пока нет собеседников.')}</p>{/if}
       </div>
       {#if profileNetwork}
         <NewChatMenu expanded={newChatView === 'menu'} disabled={navigationBusy()} groupsAvailable={trustedSession}
@@ -7852,10 +7859,15 @@ async function changePassword(): Promise<void> {
             onToggleAll={toggleAllMessages} onForward={() => openChatAction('forward')}
             onDownload={() => void downloadSelection()} onDelete={() => openChatAction('delete')} />
         {:else}
+        <div class="chat-heading-body">
         <button class="peer-heading" onclick={() => activeConversation.peerAddress === address ? changeAccountView('own') : openPeerCard(activeConversation.peerAddress)} title={$i18n.text("Открыть карточку")}>
           <Avatar accountId={activeConversation.peerAddress} photo={contactPhoto(activeConversation.peerAddress)} size={32} />
           <span><strong>{contactName(activeConversation.peerAddress)}</strong><small class="peer-status">{activeConversation.peerAddress === address ? $i18n.text("Только на этом устройстве") : activeConversation.connection === 'connected' ? $i18n.text("● На связи") : activeConversation.connection === 'connecting' ? $i18n.text("Подключаемся…") : $i18n.text("○ Нет прямой связи")}</small>{#if activeRadioNode}<RadioPresence heard={radioHeard[activeRadioNode]} now={keyBudgetNow} connected={radioConnection==='connected'}/>{/if}</span>
         </button>
+        {#key activeConversation.peerAddress}<ChatActivity messages={activeConversation.messages} onJump={jumpToMessage} onClear={()=>void clearQueueCounters(activeConversation.peerAddress)}
+          onRemind={awaitingSender(activeConversation.peerAddress)?()=>void remindSender(activeConversation.peerAddress):undefined} reminderBusy={reminderBusy} reminderNote={reminderNote}
+          reminderDisabled={!notificationState.enabled||!notificationController||navigationBusy()} />{/key}
+        </div>
         <div class="chat-heading-actions">
         <div class="chat-heading-secondary">
         {#if isRoutineConnectionNotice(activeConversation.error)}
@@ -7872,17 +7884,15 @@ async function changePassword(): Promise<void> {
         {/if}
         </div>
         <div class="chat-heading-primary">
-        <button class="select-messages-button" type="button" onclick={toggleChatSearch} aria-label={$i18n.text("Поиск в чате")} title={$i18n.text("Поиск по тексту или дате")}><ChatIcon name="search" /></button>
+        <button class="select-messages-button" type="button" data-search-toggle onclick={toggleChatSearch} aria-label={$i18n.text("Поиск в чате")} title={$i18n.text("Поиск по тексту или дате")}><ChatIcon name="search" /></button>
         {#if activeMessages.some(message=>!message.localCall)}<button class="select-messages-button" type="button" onclick={() => { selecting = true; selectedMessages = []; }} disabled={actionBusy}
           aria-label={$i18n.text("Выбрать сообщения")} title={$i18n.text("Выбрать сообщения")}><ChatIcon name="select" /></button>{/if}
         </div>
         </div>
         {/if}
         </div>
-        {#if chatSearchOpen}<ChatSearch messages={activeMessages} onJump={jumpToMessage} onClose={toggleChatSearch} />{/if}
-        {#key activeConversation.peerAddress}<ChatActivity messages={activeConversation.messages} onJump={jumpToMessage} onClear={()=>void clearQueueCounters(activeConversation.peerAddress)}
-          onRemind={awaitingSender(activeConversation.peerAddress)?()=>void remindSender(activeConversation.peerAddress):undefined} reminderBusy={reminderBusy} reminderNote={reminderNote}
-          reminderDisabled={!notificationState.enabled||!notificationController||navigationBusy()} />{/key}
+        {#if chatSearchOpen}<ChatSearch messages={activeMessages} focus onJump={jumpToMessage} onClose={toggleChatSearch} onDismiss={()=>{chatSearchOpen=false;returnFromChatSearch=undefined;}} />{/if}
+
         {#if activeConversation.error && !isRoutineConnectionNotice(activeConversation.error)}
           <p role="alert">{$i18n.text(activeConversation.error)}</p>
         {/if}

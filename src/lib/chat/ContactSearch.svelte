@@ -5,9 +5,10 @@
   import { readQrImage } from '$lib/transport/qr-reader';
   import { contactReferenceFromInput } from './contact-input';
   import QrImageButton from '$lib/application/QrImageButton.svelte';
+  import ChatIcon from './ChatIcon.svelte';
   import Avatar from './Avatar.svelte';
-  let { query = $bindable(''), ownId, onOpen, onSearch, knownIds=[] }: {
-    query?: string; onSearch?:()=>void; ownId: string; knownIds?:readonly string[];onOpen: (id: string, signalingUrl?: string) => void;
+  let { query = $bindable(''), ownId, onOpen, onToggleFilters, filtersOpen=false, knownIds=[] }: {
+    query?: string; onToggleFilters?:()=>void; filtersOpen?:boolean; ownId: string; knownIds?:readonly string[];onOpen: (id: string, signalingUrl?: string) => void;
   } = $props();
   let scanner = $state(false);
   let camera = $state(false);
@@ -34,8 +35,9 @@
 
 <div class="search-row">
   <input type="search" bind:value={query} placeholder={$i18n.text("Чаты, сообщения, файлы или Mesh ID")}
-    aria-label={$i18n.text("Поиск чатов, сообщений и файлов или добавление по Mesh ID")} maxlength="2048" onfocus={()=>onSearch?.()} oninput={() => error = ''}
+    aria-label={$i18n.text("Поиск чатов, сообщений и файлов или добавление по Mesh ID")} maxlength="2048" oninput={() => error = ''}
     onkeydown={(event) => { if (event.key === 'Enter' && !event.isComposing && canOpen) { event.preventDefault(); open(); } }} />
+  <button type="button" class:active={filtersOpen} onclick={onToggleFilters} aria-label={$i18n.text('Фильтры поиска')} title={$i18n.text('Фильтры поиска')} aria-expanded={filtersOpen}><ChatIcon name="search"/></button>
   {#if canOpen}<button type="button" onclick={() => open()} aria-label={$i18n.text("Открыть чат по Mesh ID")}>＋</button>{/if}
   <button type="button" onclick={() => scanner ? close() : scanner = true} aria-label={$i18n.text("Сканировать QR Mesh ID")} title={$i18n.text("Добавить по QR")} aria-expanded={scanner}>
     <svg width="20" height="20" viewBox="0 0 20 20" aria-hidden="true"><path fill="currentColor" d="M1 1h7v7H1zm2 2v3h3V3zm9-2h7v7h-7zm2 2v3h3V3zM1 12h7v7H1zm2 2v3h3v-3zm9-4h3v3h-3zm4 2h3v3h-3zm-6 4h3v3h-3zm5 0h4v3h-4z" /></svg>
@@ -64,6 +66,7 @@
   .search-row { display:flex; gap:6px; margin-bottom:8px; }
   input[type="search"] { flex:1; min-width:0; box-sizing:border-box; padding:8px; font-size:16px; }
   button { min-width:36px; min-height:36px; }
+  button.active{background:var(--accent-soft);color:var(--accent)}
   .scanner { padding:10px; border:1px solid var(--line);border-radius:12px;background:var(--surface-alt);margin-bottom:10px;container-type:inline-size; }
   .scan-actions { display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr) 40px;align-items:stretch;gap:8px; }
   .scan-camera { display:flex;align-items:center;justify-content:center;gap:8px;min-height:44px;font-size:14px;padding:10px 12px; }.scan-camera svg{flex-shrink:0}.scan-camera span{min-width:0;overflow-wrap:anywhere}

@@ -1,6 +1,15 @@
 # Changelog
 
-## Unreleased 0.6.2 — paced P2P files, route recovery and approved branding
+## 0.6.3 — compact chat headers and automatic search (2026-12-11)
+
+Keep transfer/node summaries within the chat title column, bounded by two rows
+of chat actions. Details and reminder actions open only on demand. Global and
+in-chat search filters open explicitly. Empty queries do not activate global
+search; leaving the search surface or opening a result dismisses it. Show only
+nonempty result categories. No transport or cryptographic protocol changes.
+See docs/RELEASE_0_6_3.md for verification.
+
+## 0.6.2 — paced P2P files, route recovery and approved branding
 
 Accept bounded hybrid node hop proofs and recipient receipts on the signaling
 channel, fixing silently dropped home-node V2 deliveries. Exchange full hybrid

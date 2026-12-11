@@ -16,7 +16,18 @@
   let player = $state<HTMLAudioElement>();
   let url = $state(''), loading = $state(true), error = $state(''), playing = $state(false);
   let current = $state(0), duration = $state(0), volume = $state(1), muted = $state(false);
-  let volumeUnsupported = $state(false);
+  let volumeUnsupported = $state(false), volumeOpen=$state(false), volumeTop=$state(0), volumeLeft=$state(0);
+  let volumePopup=$state<HTMLDivElement>(), lastAudibleVolume=1;
+  const volumePopoverId=$props.id();
+  function closeVolume(){volumePopup?.hidePopover();}
+  function openVolume(event:MouseEvent){
+    const popup=volumePopup;if(!popup)return;
+    if(popup.matches(':popover-open')){popup.hidePopover();return;}
+    const rect=(event.currentTarget as HTMLElement).closest('.audio-bar')!.getBoundingClientRect();
+    volumeTop=Math.min(rect.bottom+6,Math.max(12,innerHeight-160));
+    volumeLeft=Math.max(12,Math.min(rect.right-Math.min(280,innerWidth-24),innerWidth-Math.min(280,innerWidth-24)-12));
+    popup.showPopover();
+  }
   let queueOpen = $state(false), menuId = $state('');
   let menuView = $state<'menu' | 'info' | 'share'>('menu');
   let shareFile = $state<File | null>(null), shareBusy = $state(false), shareError = $state('');
@@ -64,13 +75,14 @@
     try {
       player.volume = value;
       volumeUnsupported = Math.abs(player.volume - value) > .01;
-      if (!volumeUnsupported) { volume = value; if (value > 0) { muted = false; player.muted = false; } }
+      if (!volumeUnsupported) { volume = value; if (value > 0) { lastAudibleVolume=value; muted = false; player.muted = false; } }
     } catch { volumeUnsupported = true; }
   }
-  function toggleMute() { if (player) { muted = !muted; player.muted = muted; } }
+  function toggleMute() { if(player){if(muted||volume===0){muted=false;player.muted=false;if(volume===0)setVolume(lastAudibleVolume);}else{muted=true;player.muted=true;}} }
   function closeMenu() { shareRequest++; menuId = ''; menuView = 'menu'; shareFile = null; shareBusy = false; shareError = ''; }
   function closeQueue() { closeMenu(); queueOpen = false; }
   export function dismissOverlay(): boolean {
+    if(volumePopup?.matches(':popover-open')){closeVolume();return true;}
     if (!queueOpen) return false;
     if (menuId && menuView !== 'menu') {
       shareRequest++; shareFile = null; shareBusy = false; shareError = ''; menuView = 'menu';
@@ -130,6 +142,10 @@
     if (title && typeof navigator !== 'undefined' && 'mediaSession' in navigator) try { navigator.mediaSession.metadata = new MediaMetadata({title}); } catch {}
   });
   onMount(() => {
+    // Probe a silent, detached element: iOS may expose volume but ignore writes.
+    const volumeProbe=document.createElement('audio');
+    try{volumeProbe.volume=.5;volumeUnsupported=Math.abs(volumeProbe.volume-.5)>.01;}catch{volumeUnsupported=true;}
+
     const releaseFocus=watchAudioFocus(()=>player);
     const session = 'mediaSession' in navigator ? navigator.mediaSession : null;
     const handlers = { play:()=>void play(), pause:()=>player?.pause(), stop:onClose,
@@ -168,9 +184,15 @@
     {:else}<div class="timeline"><input type="range" min="0" max={duration || 0} step="0.1" value={current} disabled={!duration}
       aria-label={$i18n.text("Позиция воспроизведения")} aria-valuetext={clock(current)+' '+$i18n.text('из')+' '+clock(duration)} oninput={event=>seek(Number(event.currentTarget.value))} /><small>{clock(current)} / {clock(duration)}</small></div>{/if}
   </div>
-  <button onclick={toggleMute} class="bar-volume" aria-label={muted?$i18n.text("Включить звук"):$i18n.text("Выключить звук")} title={$i18n.text("Громкость")}><ChatIcon name={muted?'muted':'volume'} /></button>
+  <button onclick={openVolume} class="bar-volume" aria-controls={volumePopoverId} aria-expanded={volumeOpen} aria-label={$i18n.text("Громкость")} title={$i18n.text("Громкость")}><ChatIcon name={muted||volume===0?'muted':'volume'} /></button>
   <button onclick={onClose} aria-label={$i18n.text("Остановить и закрыть аудиоплеер")} title={$i18n.text("Остановить и закрыть")}><ChatIcon name="close" /></button>
 </section>
+<svelte:window onresize={closeVolume} onscroll={closeVolume}/>
+<div class="volume-popover" id={volumePopoverId} bind:this={volumePopup} popover="auto" role="region" aria-label={$i18n.text('Громкость')} style:top={volumeTop+'px'} style:left={volumeLeft+'px'} ontoggle={event=>volumeOpen=(event as ToggleEvent).newState==='open'}>
+  <div class="volume"><input type="range" min="0" max="1" step="0.01" value={volume} disabled={volumeUnsupported} aria-label={$i18n.text('Громкость')} aria-valuetext={Math.round(volume*100)+'%'} oninput={event=>setVolume(Number(event.currentTarget.value))}/><small>{muted?$i18n.text('Без звука'):Math.round(volume*100)+'%'}</small></div>
+  <button class="volume-mute" onclick={toggleMute}><ChatIcon name={muted||volume===0?'muted':'volume'}/><span>{$i18n.text(muted||volume===0?'Включить звук':'Выключить звук')}</span></button>
+  {#if volumeUnsupported}<small>{$i18n.text('Громкость регулируется кнопками устройства.')}</small>{/if}
+</div>
 {#if queueOpen}
   <CompactDialog title={menuTrack ? menuView === 'info' ? $i18n.text("Информация о файле") : menuView === 'share' ? $i18n.text("Поделиться") : $i18n.text("Действия с треком") : $i18n.text("Очередь воспроизведения")} onClose={() => dismissOverlay()}>
     <div class="queue-panel">
@@ -240,6 +262,8 @@
   </CompactDialog>
 {/if}
 <style>
+  .volume-popover{box-sizing:border-box;position:fixed;inset:auto;margin:0;width:min(280px,calc(100vw - 24px));padding:10px 12px;border:1px solid var(--line);border-radius:12px;background:var(--surface);color:var(--text);box-shadow:0 8px 24px var(--shadow-color)}
+  .volume-popover .volume{margin:0 0 6px}.volume-popover small{white-space:nowrap;min-width:36px;text-align:right}.volume-popover .volume-mute{width:100%;display:flex;justify-content:center;gap:8px;min-height:44px;height:auto;font-size:13px;border-radius:8px;background:var(--surface-alt)}
   .audio-bar { position:relative; flex-shrink:0; display:flex; align-items:center; gap:6px; padding:6px 8px; margin:0 0 8px; border:1px solid var(--line,#cbdcde); border-radius:12px; background:var(--accent-soft,#e4f3ef); }
   audio { display:none; } button { display:grid; place-items:center; padding:6px; width:36px; height:40px; min-width:36px; min-height:40px; border:0; background:transparent; color:inherit; }
   .audio-bar > button:not(.bar-open){position:relative;z-index:1} .audio-bar .bar-open{position:absolute;inset:0;width:100%;height:100%;border-radius:12px} .audio-bar .track{pointer-events:none;position:relative} .audio-bar .track input{pointer-events:auto;position:relative;z-index:1}

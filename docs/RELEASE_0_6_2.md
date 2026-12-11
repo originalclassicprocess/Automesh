@@ -1,8 +1,16 @@
-# Automesh 0.6.2 — unreleased working package
+# Automesh 0.6.2
 
-Publication and deployment are on hold at the user's request. This document
-describes the prepared changes, not a released or deployed version.
+Published from accepted main after the required CI checks and verified release build.
 
+## V2 home-node delivery
+
+The browser discarded signed V2 courier-hop proofs and recipient receipts because
+its legacy 2 KiB bounds were smaller than hybrid signatures. Align the client
+with the existing bounded 16 KiB protocol proof limit, retaining peer/address
+binding and cryptographic verification. A real production-transport regression
+failed before the fix. Real-node integration covers LAN and internet delivery,
+node restart, sender departure, file receipt and queue cleanup. This correction
+is in the app; an additional home-node update is not required.
 ## Full hybrid key bundles
 
 Replace legacy 12 KiB limits with a bounded 64 KiB JSON key-bundle limit.

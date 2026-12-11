@@ -102,3 +102,6 @@ jobs:
 
       - name: V2 files and text between Chromium and Firefox without nodes
         run: node scripts/test-p2p-file-browser.mjs .release/browser-qa/node_modules --firefox
+
+      - name: Compact chat headers, automatic search and explicit filters
+        run: node scripts/test-global-search-backups.mjs .release/browser-qa/node_modules --search-only
