@@ -1,3 +1,4 @@
+import { waitForBrowserTestServer } from './browser-test-server.mjs';
 // Synthetic accounts and generated tones only; no real user profile/microphone/network.
 import assert from 'node:assert/strict';
 import {spawn} from 'node:child_process';
@@ -10,7 +11,7 @@ const {chromium,webkit}=await import(pathToFileURL(resolve(moduleRoot,'playwrigh
 const root=resolve(import.meta.dirname,'..'),origin='http://127.0.0.1:5247',output=resolve(root,'.release/audio-voice-check');mkdirSync(output,{recursive:true});
 const vite=spawn(process.execPath,[resolve(root,'node_modules/vite/bin/vite.js'),'--host','127.0.0.1','--port','5247','--strictPort'],{cwd:root,windowsHide:true});vite.stderr.pipe(process.stderr);
 try{
- await Promise.race([once(vite.stdout,'data'),once(vite,'exit').then(()=>{throw Error('Vite exited');})]);
+ await waitForBrowserTestServer(vite, origin);
  for(const [engine,width] of [[chromium,320],[webkit,390]].filter(([e])=>!process.env.AUDIO_ENGINE||e.name()===process.env.AUDIO_ENGINE)){
   const browser=await engine.launch(engine===chromium?{...(process.platform==='win32'?{executablePath:'C:/Program Files (x86)/Microsoft/Edge/Application/msedge.exe'}:{}),args:['--autoplay-policy=no-user-gesture-required']}:{});
   try{

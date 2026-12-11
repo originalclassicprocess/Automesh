@@ -1,3 +1,4 @@
+import { waitForBrowserTestServer } from './browser-test-server.mjs';
 // Real WebRTC + V2, isolated browser profiles and synthetic bytes only.
 import assert from 'node:assert/strict';import {existsSync} from 'node:fs';import{spawn}from'node:child_process';import{once}from'node:events';import{resolve}from'node:path';import{pathToFileURL}from'node:url';
 const root=resolve(import.meta.dirname,'..'),origin='http://127.0.0.1:5261';
@@ -5,7 +6,7 @@ const{chromium,firefox}=await import(pathToFileURL(resolve(process.argv[2],'play
 const vite=spawn(process.execPath,[resolve(root,'node_modules/vite/bin/vite.js'),'--host','127.0.0.1','--port','5261','--strictPort'],{cwd:root,windowsHide:true});vite.stderr.pipe(process.stderr);
 let browser,peerBrowser;const result=[];
 try{
- await Promise.race([once(vite.stdout,'data'),once(vite,'exit').then(()=>{throw Error('Vite exited')})]);
+ await waitForBrowserTestServer(vite, origin);
  const chrome='C:/Program Files/Google/Chrome/Application/chrome.exe';
  browser=await chromium.launch({...(existsSync(chrome)?{executablePath:chrome}:{}),headless:true});
  if(process.argv.includes('--firefox'))peerBrowser=await firefox.launch({headless:true});
