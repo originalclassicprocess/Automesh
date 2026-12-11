@@ -3,6 +3,18 @@
 Publication and deployment are on hold at the user's request. This document
 describes the prepared changes, not a released or deployed version.
 
+## Full hybrid key bundles
+
+Replace legacy 12 KiB limits with a bounded 64 KiB JSON key-bundle limit.
+Eight hybrid prekeys plus separately signed route/inbox grants can exceed both
+that old limit and a single introduction frame. Use authenticated, hashed,
+bounded fragments for large direct key controls and accepted-contact service
+key exchange. Reassembly accepts keys only; it cannot inject chat requests,
+messages, files or device controls into introductions. Assemblies are capped,
+expire and clear when their session closes. No relay/server protocol limit is
+increased. Real signed-bundle tests cover both paths and retain small packets
+for existing clients.
+
 ## Direct file transfer
 
 Peers negotiate `mesh-file-flow-v1` inside the existing authenticated encrypted

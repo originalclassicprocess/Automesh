@@ -10,6 +10,8 @@ import { webCryptoEnvironment } from '../core/ports';
 import { buildPayload, buildSignInput } from '../message/envelope';
 import { decodeChatContent } from './message-details';
 import { INTRODUCTION_MAX_BYTES, INTRODUCTION_PROTOCOL } from '../../../nodes/packages/protocol/src/introduction.js';
+import { fragmentGroupContent, GroupFragmentReceiver, GROUP_FRAGMENT_PREFIX } from '../groups/fragments';
+import { KEY_BUNDLE_JSON_BYTES, KEY_BUNDLE_PACKET_BYTES } from './key-bundle-limits';
 
 const encoder = new TextEncoder();
 // Signed domain separation: an introduction frame cannot be injected into MAE
@@ -22,6 +24,7 @@ type Packet =
   | { kind: 'request'; request: IntroductionRequest }
   | { kind: 'received' | 'accept'; requestId: string }
   | { kind: 'sync' }
+  | { kind: 'key-fragment-v1'; fragment: string }
   | { kind: 'courier' | 'offline' | 'notification' | 'media-cache'; bundle: unknown };
 export interface IntroductionOptions {
   identity: ChatIdentity;
@@ -43,6 +46,7 @@ export interface IntroductionOptions {
 // Separate short-lived crypto and lifecycle. Never changes direct transport
 // presence, never sends ordinary chat traffic, device authority, files or calls.
 export class OnlineIntroduction {
+  private keyFragments = new GroupFragmentReceiver();
   private relay: IntroductionRelay;
   private sessions: SecureSessions;
   private readyPeers = new Set<string>();
@@ -69,7 +73,7 @@ export class OnlineIntroduction {
     this.relay.onPeer((peer, joined) => {
       if (!joined) {
         this.epochs.delete(peer);
-        this.sessions.drop(peer); this.readyPeers.delete(peer); this.remoteSync.delete(peer);
+        this.sessions.drop(peer); this.keyFragments.clear(peer); this.readyPeers.delete(peer); this.remoteSync.delete(peer);
         this.incoming.delete(peer); this.outgoing.delete(peer); this.touched.delete(peer);
         if (this.current() && this.desired.has(peer)) o.status(peer, 'unavailable');
       } else {
@@ -85,7 +89,7 @@ export class OnlineIntroduction {
       // cannot complete the new signed ECDH handshake on a client's behalf.
       if (!this.isReady(peer)) return;
       const epoch = ++this.generation; this.epochs.set(peer, epoch);
-      this.sessions.drop(peer); this.readyPeers.delete(peer); this.remoteSync.delete(peer);
+      this.sessions.drop(peer); this.keyFragments.clear(peer); this.readyPeers.delete(peer); this.remoteSync.delete(peer);
       this.outgoing.delete(peer); this.touched.set(peer, Date.now());
       o.status(peer, 'exchanging');
       void this.sessions.start(peer).catch(() => this.failed(peer, epoch));
@@ -223,6 +227,17 @@ export class OnlineIntroduction {
       return;
     }
     if (o.contact(peer) !== 'accepted') return;
+    if (packet.kind === 'key-fragment-v1') {
+      if (typeof packet.fragment !== 'string' || packet.fragment.length > 23000 || !packet.fragment.startsWith(GROUP_FRAGMENT_PREFIX)) return;
+      const header = JSON.parse(packet.fragment.slice(GROUP_FRAGMENT_PREFIX.length));
+      if (!Number.isInteger(header.total) || header.total < 1 || header.total > KEY_BUNDLE_PACKET_BYTES) return;
+      const complete = await this.keyFragments.accept(peer, packet.fragment); this.guard(peer, epoch);
+      if (!complete) return;
+      const keys = JSON.parse(complete);
+      // Reassembled control must remain keys-only, never requests/chat/files.
+      if (!['courier','offline','notification','media-cache'].includes(keys?.kind) || !keys.bundle || typeof keys.bundle !== 'object' || Array.isArray(keys.bundle) || Object.keys(keys).sort().join(',') !== 'bundle,kind' || encoder.encode(JSON.stringify(keys.bundle)).length > KEY_BUNDLE_JSON_BYTES) return;
+      await o.keys(peer, keys.kind, keys.bundle); this.guard(peer, epoch); o.status(peer, 'accepted'); return;
+    }
     if (packet.kind === 'sync') {
       if (!this.remoteSync.has(peer)) { this.remoteSync.add(peer); o.ready(peer); }
     } else if ((packet.kind === 'courier' || packet.kind === 'offline' || packet.kind === 'notification'||packet.kind==='media-cache') && packet.bundle && typeof packet.bundle === 'object') {
@@ -241,12 +256,19 @@ export class OnlineIntroduction {
     if (this.options.contact(peer) !== 'accepted') throw Error('introduction_not_accepted');
     // Consent precedes prekeys even when the UI publishes them concurrently.
     if (this.options.incomingRequest(peer)) await this.accept(peer);
-    await this.send(peer, {kind, bundle});
+    const json = JSON.stringify(bundle);
+    if (!json || encoder.encode(json).length > KEY_BUNDLE_JSON_BYTES) throw Error('introduction_too_large');
+    const packet: Packet = {kind, bundle}, content = JSON.stringify(packet), epoch = this.epochs.get(peer);
+    if (encoder.encode(content).length <= 16 * 1024) await this.send(peer, packet);
+    else for (const fragment of await fragmentGroupContent(content)) {
+      this.guard(peer, epoch); await this.send(peer, {kind:'key-fragment-v1',fragment});
+    }
   }
   close() {
     if (this.stopped) return;
     this.stopped = true; clearInterval(this.timer); this.relay.close(); this.sessions.close();
     this.readyPeers.clear(); this.desired.clear(); this.touched.clear(); this.remoteSync.clear();
     this.incoming.clear(); this.outgoing.clear();
+    this.keyFragments.clear();
   }
 }

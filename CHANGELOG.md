@@ -3,7 +3,8 @@
 ## Unreleased 0.6.2 — paced P2P files, route recovery and approved branding
 
 Accept bounded hybrid node hop proofs and recipient receipts on the signaling
-channel, fixing silently dropped home-node V2 deliveries.
+channel, fixing silently dropped home-node V2 deliveries. Exchange full hybrid
+prekey bundles with bounded, accepted-contact-only service fragmentation.
 Negotiate bounded receiver-acknowledged file windows, keep text/control sends
 independent of chunk acknowledgements, and retire stalled channels/routes.
 Use the approved D logo for PWA, favicon, notifications and app identity; pin

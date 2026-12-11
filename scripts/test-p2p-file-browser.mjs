@@ -19,6 +19,7 @@ try{
   const{PostQuantumIdentity}=await import('/src/lib/identity/post-quantum.ts');const{getAccountId}=await import('/src/lib/addressing/address.ts');const{bytesToHex}=await import('/src/lib/message/encoding.ts');const{ChatService}=await import('/src/lib/chat/ChatService.ts');const{RoutedWebRTCTransport}=await import('/src/lib/transport/RoutedWebRTCTransport.ts');
   const provider=new PostQuantumIdentity(),seed=crypto.getRandomValues(new Uint8Array(32));const identity=await provider.fromSeed(seed);seed.fill(0);const address=await getAccountId(bytesToHex(identity.publicKey));
   const transport=new RoutedWebRTCTransport([]),chat=new ChatService(transport);await chat.init({provider,address});globalThis.testPeer={provider,address,transport,chat,rows:[],chunks:[],ready:false};chat.onPeerChange((_,event)=>{globalThis.testPeer.ready=event==='joined';});chat.onMessage(m=>globalThis.testPeer.rows.push(m.text));
+  chat.onCourierBundle(async(from,bundle)=>{const{verifyCourier}=await import('/src/lib/node/courier-crypto.ts');await verifyCourier(bundle,'prekeys',from);globalThis.testPeer.keyBundles=(globalThis.testPeer.keyBundles??0)+1;});
   chat.onFileChunk(async(_,id,index,bytes)=>{await new Promise(r=>setTimeout(r,8));globalThis.testPeer.chunks[index]=bytes.slice();return true;});
  });
  const offer=await pages[0].evaluate(()=>globalThis.testPeer.transport.createDirectOffer());const answer=await pages[1].evaluate(o=>globalThis.testPeer.transport.acceptDirectOffer(o),offer);await pages[0].evaluate(a=>globalThis.testPeer.transport.acceptDirectAnswer(a),answer);
@@ -27,6 +28,8 @@ try{
  const addresses=await Promise.all(pages.map(p=>p.evaluate(()=>globalThis.testPeer.address)));
  await Promise.all(pages.map((p,i)=>p.evaluate(peer=>globalThis.testPeer.chat.sendMessageFeatures(peer),addresses[1-i])));
  for(let i=0;i<2;i++)await pages[i].waitForFunction(peer=>globalThis.testPeer.chat.supportsFileFlow(peer),addresses[1-i],{timeout:10000});
+ await Promise.all(pages.map((p,i)=>p.evaluate(async peer=>{const{hybridKeyBundle}=await import('/src/lib/chat/key-bundle.fixture.ts');const t=globalThis.testPeer;const bundle=await hybridKeyBundle({provider:t.provider,address:t.address},peer);await t.chat.sendCourierBundle(bundle,peer);},addresses[1-i])));
+ for(const p of pages)await p.waitForFunction(()=>globalThis.testPeer.keyBundles===1);
  const started=Date.now();
  await Promise.all(pages.map((p,i)=>p.evaluate(async({peer,label})=>{
   const t=globalThis.testPeer,id=crypto.randomUUID(),bytes=new Uint8Array(2*1024*1024);for(let n=0;n<bytes.length;n++)bytes[n]=n%251;
@@ -36,6 +39,6 @@ try{
   await pages[i].waitForFunction(()=>globalThis.testPeer.rows.length===1,{timeout:10000});
   const r=await pages[i].evaluate(async()=>{const t=globalThis.testPeer,b=new Uint8Array(t.chunks.length*16384);t.chunks.forEach((c,i)=>b.set(c,i*16384));const hash=Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',b)),v=>v.toString(16).padStart(2,'0')).join('');return{rows:t.rows,chunks:t.chunks.length,bytes:b.length,hash};});assert.equal(r.chunks,128);assert.equal(r.bytes,2*1024*1024);assert.deepEqual(r.rows,['text during file '+(1-i)]);result.push(r);
  }
- assert.equal(result[0].hash,result[1].hash);console.log(JSON.stringify({passed:true,engine:peerBrowser?'Chromium–Firefox':'Chromium',isolatedContexts:2,ciLoopbackIce,identityVersion:2,nodes:0,realDataChannels:true,bidirectionalBytes:2*1024*1024,slowReceiver:true,textDuringFile:true,elapsedSeconds:(Date.now()-started)/1000,results:result}));
+ assert.equal(result[0].hash,result[1].hash);console.log(JSON.stringify({passed:true,engine:peerBrowser?'Chromium–Firefox':'Chromium',isolatedContexts:2,ciLoopbackIce,identityVersion:2,nodes:0,realDataChannels:true,fullHybridKeyBundles:true,bidirectionalBytes:2*1024*1024,slowReceiver:true,textDuringFile:true,elapsedSeconds:(Date.now()-started)/1000,results:result}));
  for(const p of pages)await p.evaluate(()=>globalThis.testPeer.chat.disconnect());
 }finally{await peerBrowser?.close();await browser?.close();vite.kill();}

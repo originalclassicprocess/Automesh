@@ -19,6 +19,7 @@ import { normalizeAvatar } from './avatar';
 import { normalizeProfileLinks, readProfileLinksPacket, type ProfileLink } from './profile-links';
 import { CALL_PREFIX, decodeCallSignal, encodeCallSignal, type CallSignal } from '$lib/calls/protocol';
 import { GROUP_PACKET_BYTES, GROUP_PREFIX, parseGroupFrame, type GroupFrame } from '$lib/groups/protocol';
+import { KEY_BUNDLE_JSON_BYTES } from './key-bundle-limits';
 
 // ------------------------------------------------------------
 // ChatMessage — то что видит UI
@@ -350,18 +351,18 @@ export class ChatService {
 
   async sendOfflineBundle(value: unknown, peer: string): Promise<void> {
     const json = JSON.stringify(value);
-    if (json.length > 12000) throw new Error('offline_bundle_limit');
+    if (new TextEncoder().encode(json).length > KEY_BUNDLE_JSON_BYTES) throw new Error('offline_bundle_limit');
     if (!this.isDirectReady(peer) && this.isIntroductionReady(peer)) return this.introduction!.sendKeys(peer, 'offline', value);
-    await this.sendPayload(`\u0000automesh-prekeys-v1:${json}`, peer);
+    await this.sendControlContent(`\u0000automesh-prekeys-v1:${json}`, peer);
   }
 
   onOfflineBundle(handler: (peer: string, value: unknown) => unknown): void { this.offlineBundleHandlers.push(handler); }
 
   async sendCourierBundle(value: unknown, peer: string): Promise<void> {
     const json = JSON.stringify(value);
-    if (json.length > 12000) throw new Error('courier_bundle_limit');
+    if (new TextEncoder().encode(json).length > KEY_BUNDLE_JSON_BYTES) throw new Error('courier_bundle_limit');
     if (!this.isDirectReady(peer) && this.isIntroductionReady(peer)) return this.introduction!.sendKeys(peer, 'courier', value);
-    await this.sendPayload(`\u0000automesh-courier-keys-v1:${json}`, peer);
+    await this.sendControlContent(`\u0000automesh-courier-keys-v1:${json}`, peer);
   }
   onCourierBundle(handler: (peer: string, value: unknown) => unknown): void { this.courierBundleHandlers.push(handler); }
   async sendDeviceControl(kind: DeviceControlKind, value: unknown, peer: string): Promise<void> {
@@ -551,7 +552,7 @@ export class ChatService {
         const complete = await this.groupFragments.accept(from, content);
         this.requirePeerCurrent(from, peerEpoch, generation);
         if (!complete) return;
-        if (!complete.startsWith(GROUP_PREFIX) && !complete.startsWith('\u0000automesh-devices-v2:')) throw new Error('group_invalid_fragment');
+        if (!complete.startsWith(GROUP_PREFIX) && !complete.startsWith('\u0000automesh-devices-v2:') && !complete.startsWith('\u0000automesh-prekeys-v1:') && !complete.startsWith('\u0000automesh-courier-keys-v1:')) throw new Error('group_invalid_fragment');
         content = complete; reassembled = true;
       }
       if (content.startsWith(GROUP_PREFIX)) {
@@ -576,7 +577,7 @@ export class ChatService {
         return;
       }
       if (content.startsWith('\u0000automesh-prekeys-v1:')) {
-        if (content.length > 12040) throw new Error('offline_bundle_limit');
+        if (new TextEncoder().encode(content).length > KEY_BUNDLE_JSON_BYTES + 40) throw new Error('offline_bundle_limit');
         const value = JSON.parse(content.slice('\u0000automesh-prekeys-v1:'.length));
         for (const handler of this.offlineBundleHandlers) { this.requireCurrent(generation); await handler(from, value); }
         return;
@@ -588,7 +589,7 @@ export class ChatService {
         return;
       }
       if (content.startsWith('\u0000automesh-courier-keys-v1:')) {
-        if (content.length > 12040) throw new Error('courier_bundle_limit');
+        if (new TextEncoder().encode(content).length > KEY_BUNDLE_JSON_BYTES + 40) throw new Error('courier_bundle_limit');
         const value = JSON.parse(content.slice('\u0000automesh-courier-keys-v1:'.length));
         for (const handler of this.courierBundleHandlers) { this.requireCurrent(generation); await handler(from, value); }
         return;

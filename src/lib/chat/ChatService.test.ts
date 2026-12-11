@@ -11,6 +11,8 @@ import {emptySessionChats,ensureConversation,setContactState} from './session-ch
 import {createCourierJob,openCourier,signCourier} from '$lib/node/courier-crypto';
 import {cipherDigest} from '$lib/node/offline-crypto';
 import { ChatService, type ChatMessage } from './ChatService';
+import { hybridKeyBundle } from './key-bundle.fixture';
+import { encodeMessage } from '$lib/message/transport-codec';
 import { avatarFixture } from './avatar.fixture';
 import {
   TRANSPORT_CAPABILITIES,
@@ -779,6 +781,21 @@ describe('post-quantum ChatService integration', () => {
       expect(received.every(message => message.verified)).toBe(true);
       expect(p.senderTransport.sentMessages.every(message => message.signature.length === 3378)).toBe(true);
       expect(new TextDecoder().decode(p.senderTransport.sentMessages[0].payload.slice(2024, 2028))).toBe('MAE\u0002');
+    } finally { await p.sender.disconnect(); await p.receiver.disconnect(); p.senderIdentity.provider.dispose(); p.receiverIdentity.provider.dispose(); }
+  });
+
+  it('exchanges full hybrid prekey bundles with signed route and inbox grant over the direct session', async () => {
+    const p = await connectedPair(2), received: unknown[] = [];
+    try {
+      const bundle = await hybridKeyBundle(p.senderIdentity,p.receiverIdentity.address);
+      expect(JSON.stringify(bundle).length).toBeGreaterThan(32768);
+      p.receiver.onCourierBundle((_peer,value) => { received.push(value); });
+      p.receiver.onOfflineBundle((_peer,value) => { received.push(value); });
+      await p.sender.sendCourierBundle(bundle,p.receiverIdentity.address);
+      await p.sender.sendOfflineBundle(bundle,p.receiverIdentity.address);
+      await vi.waitFor(() => expect(received).toEqual([bundle,bundle]),{timeout:5000});
+      expect(p.senderTransport.sentMessages.every(m => encodeMessage(m).byteLength < 64 * 1024)).toBe(true);
+      await expect(p.sender.sendCourierBundle({oversize:'x'.repeat(65537)},p.receiverIdentity.address)).rejects.toThrow('courier_bundle_limit');
     } finally { await p.sender.disconnect(); await p.receiver.disconnect(); p.senderIdentity.provider.dispose(); p.receiverIdentity.provider.dispose(); }
   });
 

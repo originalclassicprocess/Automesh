@@ -11,6 +11,7 @@ import type { ChatIdentity, ChatMessage } from './ChatService';
 import { encodeMessage, decodeMessage } from '../message/transport-codec';
 import { INTRODUCTION_PROTOCOL, validIntroductionFrame } from '../../../nodes/packages/protocol/src/introduction.js';
 import { encodeChatContent } from './message-details';
+import { hybridKeyBundle } from './key-bundle.fixture';
 
 class Bus {
   ports = new Map<string, ReturnType<Bus['port']>>();
@@ -107,6 +108,18 @@ it('mutual signed requests accept once and exchange keys without any direct peer
   // Relay observers only see encrypted frames, never request text or key JSON.
   expect(JSON.stringify(bus.frames)).not.toContain('request-1');
   expect(JSON.stringify(bus.frames)).not.toContain('signed');
+});
+
+it('exchanges a full V2 key bundle through bounded encrypted service fragments',async()=>{
+  const bus=new Bus(),a=await client(bus,21),b=await client(bus,22);
+  await Promise.all([a.connect(b.id.address),b.connect(a.id.address)]);
+  await wait(()=>{expect(a.state()).toBe('accepted');expect(b.state()).toBe('accepted');});
+  const bundle=await hybridKeyBundle(a.id,b.id.address);
+  expect(JSON.stringify(bundle).length).toBeGreaterThan(32768);
+  await a.service.sendKeys(b.id.address,'courier',bundle);
+  await wait(()=>expect(b.keys).toContainEqual({kind:'courier',bundle}));
+  expect(JSON.stringify(bus.frames)).not.toContain('recipient-inbox');
+  await expect(a.service.sendKeys(b.id.address,'courier',{oversize:'x'.repeat(65537)})).rejects.toThrow('introduction_too_large');
 });
 
 it('one-sided request stays pending until explicit acceptance; acceptance precedes keys',async()=>{

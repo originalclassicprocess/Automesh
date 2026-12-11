@@ -23,7 +23,9 @@ async function transform(action, value) {
     const child = spawn('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', script],
       { windowsHide: true, stdio: ['pipe', 'pipe', 'pipe'] });
     let output = '';
-    const timer = setTimeout(() => { child.kill(); reject(new Error('secret_store_timeout')); }, 10000);
+    // Cold Windows profiles may need longer to initialize DPAPI/PowerShell.
+    // Keep a finite failure deadline and never fall back to plaintext secrets.
+    const timer = setTimeout(() => { child.kill(); reject(new Error('secret_store_timeout')); }, 30000);
     child.stdout.on('data', chunk => { output += chunk; });
     child.stderr.resume(); // Never leak platform errors that might include input.
     child.on('error', () => { clearTimeout(timer); reject(new Error('secret_store_unavailable')); });
