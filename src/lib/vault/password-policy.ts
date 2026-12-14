@@ -12,6 +12,11 @@ export function passwordPolicyError(password: string): string | null {
   return null;
 }
 
+// Creation only. Readers deliberately keep accepting historical passwords.
+export function assertNewBackupPassword(password: string): void {
+  if (passwordPolicyError(password)) throw new Error('backup_password_short');
+}
+
 export function generatePassword(): string {
   const bytes = new Uint8Array(GENERATED_PASSWORD_LENGTH);
   // 64 equally likely characters: 256 byte values divide evenly, no modulo bias.

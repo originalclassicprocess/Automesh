@@ -52,6 +52,9 @@ async function register(url: string, who: Awaited<ReturnType<typeof account>>) {
     publicKey: Buffer.from(await who.identity.getPublicKeyBytes()).toString('hex'),
     signature: Buffer.from(await who.identity.sign(registrationProofBytes(who.address, challenge.challenge))).toString('hex') }));
   expect(JSON.parse((await once(ws, 'message'))[0].toString()).courierProtocol).toBe(COURIER_PROTOCOL);
+  // Routing/persistence fixtures explicitly trust their known delivery source.
+  // The ungranted, offline path is exercised by the real-browser privacy test.
+  ws.send(JSON.stringify({type:'presence_allow',to:node!.courier.address}));
   return ws;
 }
 function client(who: Awaited<ReturnType<typeof account>>, peer: string, lanOnly = false, fileMode = false) {
@@ -259,6 +262,7 @@ describe('outgoing courier with authenticated LAN upload and real internet-relay
       void b.worker.receive(data, reply).catch(error => failures.push(error));
     });
     await transport.init(bob.address,{publicKey:await bob.identity.getPublicKeyBytes(),sign:bytes=>bob.identity.sign(bytes)});
+    (transport as any).ws.send(JSON.stringify({type:'presence_allow',to:endpoint.address}));
     await vi.waitFor(() => expect(b.state().incomingFiles).toHaveLength(1)); await b.worker.poll();
     expect(JSON.stringify(deliveries[0].hop).length).toBeGreaterThan(2048);
     expect(b.parts.size).toBe(0); expect(node!.courier.stats().messages).toBe(1); expect(b.state().keys).toHaveLength(8-1);

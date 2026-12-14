@@ -5336,6 +5336,7 @@ async function blockContact(peer: string): Promise<void> {
   }));
   clearPeerFileWork(peer);
   for (const message of existing.messages) if (message.file) clearFileRetry(peer, message.id);
+  routedTransport?.revokePeer(peer);
   if (!await persistLocalChats() && address === accountId) sessionChats = previous;
 }
 
@@ -5547,7 +5548,9 @@ async function initializeChat() {
 
   const receiveConfig = receiveRouting(configuredNodes, networkSettings, location.href, trustedSession ? courierState : emptyCourierState());
   const receiveUrls = activeReceiveUrls(receiveConfig, configuredNodes, trustedSession);
-  const transport = new RoutedWebRTCTransport(receiveConfig.endpoints, networkSettings.quickReserve, undefined, undefined, receiveUrls);
+  const transport = new RoutedWebRTCTransport(receiveConfig.endpoints, networkSettings.quickReserve, undefined, undefined, receiveUrls,
+    peer => sessionChats.byPeer[peer]?.contact !== 'blocked' && (sessionChats.byPeer[peer]?.contact === 'accepted' ||
+      groupRooms.some(room => !room.departed && !room.leaving && room.members.includes(peer))));
   receiveRoutingStamp = JSON.stringify([address, receiveConfig, receiveUrls, networkSettings.quickReserve]);
   deliveryDiagnostics = emptyDeliveryDiagnostics();
   routedTransport = transport;

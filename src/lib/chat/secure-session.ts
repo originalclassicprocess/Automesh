@@ -150,6 +150,9 @@ export class SecureSessions {
 
   drop(peer: string, reason: Error = new Error('secure_session_closed')): void {
     this.generations.set(peer, (this.generations.get(peer) ?? 0) + 1);
+    // A previous generation may still be awaiting key generation/signing. Its
+    // promise must not suppress the fresh handshake on a replacement route.
+    this.starts.delete(peer);
     const waiter = this.waiters.get(peer);
     if (waiter) {
       this.waiters.delete(peer);

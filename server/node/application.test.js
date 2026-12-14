@@ -205,15 +205,27 @@ describe('home node authenticated API', () => {
     expect((await signed(app, bob, '/node/pair', { code: (await admin(app)).pairCode })).status).toBe(403);
     expect((await signed(app, bob, '/mailbox/status')).status).toBe(403);
   });
-  it('binds request proofs to exact body/path and consumes challenges once', async () => {
+  it('binds stateless request proofs to exact body/path and consumes each successful proof once', async () => {
     const app = await start(); await pair(app);
     const body = JSON.stringify({ address: bob.address }); const header = await proof(app, alice, '/mailbox/grant', body);
     const headers = { 'Content-Type': 'application/json', 'X-Automesh-Proof': header };
     expect((await fetch(`${app.base}/mailbox/revoke`, { method: 'POST', headers, body })).status).toBe(403);
+    expect((await fetch(`${app.base}/mailbox/grant`, { method: 'POST', headers, body })).status).toBe(200);
     expect((await fetch(`${app.base}/mailbox/grant`, { method: 'POST', headers, body })).status).toBe(403);
     const second = await proof(app, alice, '/mailbox/grant', body);
     expect((await fetch(`${app.base}/mailbox/grant`, { method: 'POST', headers: { ...headers, 'X-Automesh-Proof': second },
       body: JSON.stringify({ address: outsider.address }) })).status).toBe(403);
+  });
+  it('keeps an issued signed operation usable after anonymous challenge traffic exhausts its own budget', async () => {
+    const app = await start(); await pair(app);
+    const body = '{}', header = await proof(app, alice, '/mailbox/status', body);
+    const attempts = await Promise.all(Array.from({ length: 80 }, () => fetch(`${app.base}/node/challenge`, {
+      method:'POST', headers:{'Content-Type':'application/json'},
+      body:JSON.stringify({address:alice.address,method:'POST',path:'/mailbox/status',digest:'a'.repeat(64)}),
+    }).then(async response => { await response.arrayBuffer(); return response.status; })));
+    expect(attempts).toContain(429);
+    const operation = await fetch(`${app.base}/mailbox/status`, {method:'POST',headers:{'Content-Type':'application/json','X-Automesh-Proof':header},body});
+    expect(operation.status).toBe(200);
   });
   it('only approved senders deposit; only owner retrieves/acks; revocation is immediate', async () => {
     const app = await start(); await pair(app); const envelope = item();

@@ -131,6 +131,10 @@ try {
     return { socket, address };
   }
   const alice = await client(true); const bob = await client(true);
+  const permission = once(bob.socket, 'message');
+  bob.socket.send(JSON.stringify({type:'presence_allow',to:alice.address}));
+  bob.socket.send(JSON.stringify({type:'permission_barrier'}));
+  assert.equal(JSON.parse((await permission)[0].toString()).reason,'unknown_type');
   const legacy = await client(); assert.notEqual(legacy.address, alice.address); const routed = once(bob.socket, 'message');
   alice.socket.send(JSON.stringify({ type: 'offer', to: bob.address, from: 'forged', attemptId: 'production-smoke',
     sdp: { type: 'offer', sdp: 'test-sdp', untrustedExtra: 'remove me' }, secretExtra: 'remove me' }));

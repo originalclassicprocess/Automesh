@@ -1,4 +1,5 @@
 import { mnemonicToSeed, validateMnemonic } from '@scure/bip39';
+import { assertNewBackupPassword } from './password-policy';
 import { wordlist } from '@scure/bip39/wordlists/english.js';
 import { deriveIdentitySeed } from '$lib/identity/namespace';
 import { createVersionedIdentity } from '$lib/identity/versioned';
@@ -62,7 +63,7 @@ function cleanNickname(nickname: unknown): string {
 }
 
 export async function createEncryptedBackup(seed: Uint8Array, password: string, accountId: string, nickname = '', profiles?: ProfileRegistry): Promise<string> {
-  if (password.length < 8) throw new Error('backup_password_short');
+  assertNewBackupPassword(password);
   const snapshot = profiles === undefined ? undefined : profileRegistrySnapshot(profiles);
   const identityVersion = decodeAccountAddress(accountId)?.version;
   if (!identityVersion) throw new Error('backup_account_mismatch');
