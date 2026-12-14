@@ -21,4 +21,14 @@ describe('node-scoped short request time',()=>{
     clock.observe('https://one.example','a',1800000030000,0,30001);
     expect(clock.now('https://one.example','a',100)).toBe(12345);
   });
+  it('discards a sample when device sleep pauses the monotonic clock or wall time jumps',()=>{
+    const clock=new NodeRequestClock(),server=1800000000000,wall=vi.spyOn(Date,'now').mockReturnValue(server);
+    clock.observe('https://one.example','a',server+30000,0,100);
+    wall.mockReturnValue(server+60000);
+    expect(clock.now('https://one.example','a',101)).toBe(server+60000);
+    clock.observe('https://one.example','a',server+90000,101,201);
+    expect(clock.now('https://one.example','a',201)).toBe(server+60050);
+    wall.mockReturnValue(server-60000);
+    expect(clock.now('https://one.example','a',202)).toBe(server-60000);
+  });
 });
