@@ -2,6 +2,7 @@
   import {locale as uiLocale} from '$lib/i18n/language';
   import { tr as i18n } from '$lib/i18n/language';
   import type { DeliveryDiagnostics } from './delivery-diagnostics';
+  import { deliveryDiagnosticMessages } from './delivery-diagnostics';
   import HelpInfo from '$lib/application/HelpInfo.svelte';
   let { channel, queueReachable, keys, diagnostics, channelFailure = '', busy = false, expanded = false, onRetry }: {
     channel: string; queueReachable: boolean; keys: number; diagnostics: DeliveryDiagnostics; channelFailure?:string; busy?: boolean; expanded?:boolean; onRetry(): void;
@@ -25,10 +26,9 @@
     <dt>{$i18n.text("Последнее сохранение в приложении")}</dt><dd>{$i18n.text(time(diagnostics.savedAt))}</dd>
     <dt>{$i18n.text("Последнее подтверждение получения")}</dt><dd>{$i18n.text(time(diagnostics.receiptAt))}</dd>
   </dl>
-  {#if channelFailure}<p role="status">{$i18n.text(channelFailure)}</p>{/if}
-  {#if diagnostics.failure}<p role="status">{$i18n.system(diagnostics.failure)}</p>{/if}
-  {#if diagnostics.inboxFailure}<p role="status">{$i18n.system(diagnostics.inboxFailure)}</p>{/if}
-  {#if diagnostics.remoteInboxFailure}<p role="status">{$i18n.system(diagnostics.remoteInboxFailure)}</p>{/if}
+  {#each deliveryDiagnosticMessages(diagnostics, channelFailure) as message}
+    <p role="status">{$i18n.system(message)}</p>
+  {/each}
   <button type="button" disabled={busy} onclick={onRetry}>{$i18n.text("Восстановить подключение")}</button>
   <HelpInfo label={$i18n.text("Справка: диагностика получения")} text={$i18n.text("Здесь только состояние проверок, без текста сообщений и секретов. HTTPS-получение не зависит от сигналинга. Для ноды собеседника нужны заранее выданные ключи и подписанное разрешение; своя нода не обязательна. «Ещё не проверено» не означает ошибку или устаревшую ноду. Отправка подтверждения не гарантирует, что нода уже обработала его.")} />
 </details>

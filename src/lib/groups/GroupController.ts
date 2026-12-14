@@ -279,10 +279,14 @@ export class GroupController {
       if(room.receiveOnly||room.owner!==this.port.self||record.body.from===this.port.self||!this.port.allowed(record.body.from)||
         !room.members.includes(record.body.from)&&room.repairing?.signature!==record.signature||room.recovery?.applied?.includes(record.signature))return;
       if(room.repairing&&room.repairing.signature!==record.signature)return;
-      // A stale mismatch report must not rotate keys after the requester has
-      // already published a newer, decryptable current-epoch control archive.
-      if(repair.context!=='0'.repeat(64)&&room.recovery?.archives.some(a=>a.body.kind==='controls'&&a.body.from===record.body.from&&a.body.epoch===epochOf(room)&&a.body.revision>record.body.revision)||
-        repair.epoch===epochOf(room)&&repair.context===await groupContextFingerprint(room))return;
+      // A request from before this member's fresh admission is obsolete. A
+      // newer control archive alone cannot prove private sender state is safe:
+      // saving the repair request itself can publish such an archive.
+      if(room.repairing?.signature!==record.signature&&((room.memberSince?.[record.body.from]??1)>repair.epoch||
+        room.changes?.some(change=>change.plan.target===record.body.from&&change.plan.key&&change.plan.key!==repair.packet&&change.plan.epoch>=repair.epoch)))return;
+      // Matching public context does not prove that the requester's private
+      // sender state is safe to reuse. A signed fresh-leaf request still needs
+      // a response; silently ignoring it leaves that member unable to send.
       if(!await validateJoinKey({...room,members:[...room.members.filter(p=>p!==record.body.from),record.body.from]},record.body.from,repair.packet))return;
       await this.run(async()=>{
         let current=this.room(room.id);if(!current||current.owner!==this.port.self||current.receiveOnly||current.leaving||current.plan||!current.members.includes(record.body.from)&&current.repairing?.signature!==record.signature)return;
@@ -295,6 +299,7 @@ export class GroupController {
         await this.save({...current,repairing:undefined,repairingSince:undefined,membershipEvents:this.recoveredEvents(current,record.body.from,changes),memberSince:{...current.memberSince,[record.body.from]:current.repairingSince??repair.epoch},recovery:{...current.recovery,revision,
           applied:[...current.recovery?.applied??[],record.signature].slice(-321),archives:retainArchives([...current.recovery?.archives??[],result])}});
       });
+      const current=this.room(room.id);if(current)this.background(this.sendRecovery(current,record.body.from));
     }else{
       const pending=room.repair,request=pending?.request.body.repair;
       if(!pending||request?.type!=='request'||repair.since>request.epoch||request.id!==repair.request||request.to!==record.body.from||room.owner!==record.body.from)return;

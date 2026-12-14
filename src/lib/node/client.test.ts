@@ -46,6 +46,17 @@ describe('untrusted node boundary',()=>{
     vi.stubGlobal('fetch',vi.fn(async()=>new Response('{private-bad-response')));
     await expect(inspectHomeNode('https://node.example',new AbortController().signal)).rejects.toThrow('node_response_invalid');
   });
+  it('classifies a proxy HTML outage as unavailable without reading or signing its body',async()=>{
+    const identity=new WebCryptoIdentity(); await identity.create();
+    const address=await accountIdFromPublicKey(await identity.getPublicKeyBytes());
+    const sign=vi.spyOn(identity,'sign');
+    vi.stubGlobal('fetch',vi.fn(async()=>new Response('<html>Service Unavailable</html>',{status:503})));
+    try {
+      await expect(inspectHomeNode('https://node.example',new AbortController().signal)).rejects.toThrow('node_unavailable');
+      await expect(signedNodeRequest('https://node.example','a'.repeat(32),identity,address,'/outbox/status',{},new AbortController().signal)).rejects.toThrow('node_unavailable');
+      expect(sign).not.toHaveBeenCalled();
+    } finally {identity.dispose();}
+  });
   it('never signs or fetches a path outside the explicit protocol',async()=>{
     const identity=new WebCryptoIdentity(); await identity.create();
     const address=await accountIdFromPublicKey(await identity.getPublicKeyBytes()), fetch=vi.fn();vi.stubGlobal('fetch',fetch);

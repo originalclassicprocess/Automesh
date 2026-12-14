@@ -4,7 +4,7 @@ import { emptyCourierState } from './courier-state';
 import { createCourierJob, generateCourierKey, signCourier } from './courier-crypto';
 import { cipherDigest } from './offline-crypto';
 import { COURIER_PROTOCOL } from './courier-protocol.js';
-import { deliveryFailure, emptyDeliveryDiagnostics } from './delivery-diagnostics';
+import { deliveryFailure, queueFailure, deliveryDiagnosticMessages, emptyDeliveryDiagnostics } from './delivery-diagnostics';
 import { WebCryptoIdentity } from '$lib/identity/webcrypto';
 import { accountIdFromPublicKey } from '$lib/addressing/account-id.js';
 import { encodeChatContent } from '$lib/chat/message-details';
@@ -15,6 +15,85 @@ async function account() {
   return { identity, address: await accountIdFromPublicKey(await identity.getPublicKeyBytes()) };
 }
 describe('privacy-safe delivery diagnostics', () => {
+  it('does not present a network outage or an unknown exception as a signature failure',()=>{
+    for(const error of [new TypeError('secret fetch URL'),new DOMException('timeout','AbortError'),Error('node_unavailable')]){
+      expect(deliveryFailure(error)).toContain('Сетевой запрос');
+      expect(queueFailure(error)).toContain('Сетевой запрос');
+      expect(deliveryFailure(error)).not.toContain('secret');
+    }
+    expect(deliveryFailure(Error('unknown'))).not.toContain('подписи');
+    expect(deliveryFailure(Error('invalid_courier_signature'))).toContain('не прошли проверку');
+    const diagnostics={...emptyDeliveryDiagnostics(),failure:'same',remoteInboxFailure:'same',groupInboxFailure:'other'};
+    expect(deliveryDiagnosticMessages(diagnostics,'same')).toEqual(['same','other']);
+  });
+  it('retries HTTPS after a network outage without needing a new signaling connection',async()=>{
+    const recipient=await account(),node=await account();
+    let state={...emptyCourierState(),node:{url:'https://node.example',nodeId:'a'.repeat(32),address:node.address}},online=false;
+    const status=vi.fn();let diagnostic=emptyDeliveryDiagnostics();
+    const worker=new CourierController({...recipient,state:()=>state,update:value=>{state=value as typeof state;},chats:emptySessionChats,
+      persist:async()=>true,receive:()=>{},delivery:()=>{},publish:async()=>{},error:()=>{},status,diagnostics:value=>{diagnostic=value;},
+      request:async(_url,_node,_identity,_address,path)=>{
+        if(!online)throw new TypeError('Failed to fetch');
+        if(path==='/outbox/status')return {address:node.address,inboxProtocol:'automesh-inbox-v1'};
+        if(path==='/inbox/list')return {protocol:'automesh-inbox-v1',deliveries:[],cursor:''};
+        throw Error('unexpected_request');
+      }});
+    try{
+      await expect(worker.poll()).rejects.toThrow('Failed to fetch');
+      expect(status.mock.calls.at(-1)?.[0].connection).toBe('offline');
+      expect(diagnostic.failure).toBe('');
+      online=true;await worker.poll();
+      expect(status.mock.calls.at(-1)?.[0].connection).toBe('connected');
+      expect(diagnostic.inboxAt).toBeGreaterThan(0);expect(diagnostic.failure).toBe('');
+      expect(diagnostic.envelopeAt).toBe(0);expect(diagnostic.receiptAt).toBe(0);
+    }finally{worker.stop();await worker.settled();recipient.identity.dispose();node.identity.dispose();}
+  });
+  it('keeps a group sync outage separate from envelope verification until a real successful retry',async()=>{
+    const recipient=await account(),node=await account();let now=Date.now(),online=false;
+    const clock=vi.spyOn(Date,'now').mockImplementation(()=>now);
+    let state={...emptyCourierState(),node:{url:'https://node.example',nodeId:'a'.repeat(32),address:node.address}},diagnostic=emptyDeliveryDiagnostics();
+    const worker=new CourierController({...recipient,state:()=>state,update:value=>{state=value as typeof state;},chats:emptySessionChats,
+      persist:async()=>true,receive:()=>{},delivery:()=>{},publish:async()=>{},error:()=>{},diagnostics:value=>{diagnostic=value;},
+      groups:{posts:()=>[],eligible:()=>false,status:async()=>{},receive:async()=>false,
+        recovery:{prepare:async()=>{},records:()=>[],receive:async()=>{},replay:async()=>{}}},
+      request:async(_url,_node,_identity,_address,path)=>{
+        if(path==='/outbox/status')return {address:node.address,groupStateProtocol:'automesh-group-state-v1'};
+        if(path==='/group-state/list'){
+          if(!online)throw TypeError('Failed to fetch');
+          return {protocol:'automesh-group-state-v1',records:[],cursor:''};
+        }
+        throw Error('unexpected_request');
+      }});
+    try{
+      await worker.poll();expect(diagnostic.groupStateFailure).toContain('Сетевой запрос');expect(diagnostic.failure).toBe('');
+      online=true;await worker.poll();expect(diagnostic.groupStateFailure).not.toBe(''); // Retry cooldown is not a successful check.
+      now+=15001;await worker.poll();expect(diagnostic.groupStateFailure).toBe('');
+      expect(diagnostic.envelopeAt).toBe(0);expect(diagnostic.receiptAt).toBe(0);
+    }finally{worker.stop();await worker.settled();clock.mockRestore();recipient.identity.dispose();node.identity.dispose();}
+  });
+  it('clears recovered group inbox errors without inventing a failed envelope',async()=>{
+    const recipient=await account(),node=await account();let now=Date.now(),online=false;
+    const clock=vi.spyOn(Date,'now').mockImplementation(()=>now);
+    let state={...emptyCourierState(),node:{url:'https://node.example',nodeId:'a'.repeat(32),address:node.address}},diagnostic=emptyDeliveryDiagnostics();
+    const worker=new CourierController({...recipient,state:()=>state,update:value=>{state=value as typeof state;},chats:emptySessionChats,
+      persist:async()=>true,receive:()=>{},delivery:()=>{},publish:async()=>{},error:()=>{},diagnostics:value=>{diagnostic=value;},
+      groups:{posts:()=>[],eligible:()=>false,status:async()=>{},receive:async()=>false,
+        shared:{posts:()=>[],eligible:()=>false,receive:async()=>undefined,record:async()=>{}}},
+      request:async(_url,_node,_identity,_address,path)=>{
+        if(path==='/outbox/status')return {address:node.address};
+        if(path==='/group-inbox/list'){
+          if(!online)throw TypeError('Failed to fetch');
+          return {protocol:'automesh-inbox-v1',deliveries:[],cursor:''};
+        }
+        throw Error('unexpected_request');
+      }});
+    try{
+      await worker.poll();await worker.settled();expect(diagnostic.groupInboxFailure).toContain('Сетевой запрос');
+      expect(diagnostic.failure).toBe('');expect(diagnostic.remoteInboxFailure??'').toBe('');
+      online=true;now+=5001;await worker.poll();await worker.settled();expect(diagnostic.groupInboxFailure).toBe('');
+      expect(diagnostic.envelopeAt).toBe(0);expect(diagnostic.receiptAt).toBe(0);
+    }finally{worker.stop();await worker.settled();clock.mockRestore();recipient.identity.dispose();node.identity.dispose();}
+  });
   it('never displays raw exceptions, message text, addresses or credentials', () => {
     const sensitive = 'secret@example.com message=password-token';
     expect(deliveryFailure(new Error(sensitive))).not.toContain(sensitive);

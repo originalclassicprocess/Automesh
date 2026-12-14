@@ -13,7 +13,7 @@ export class GroupStateSync {
   constructor(private port:{self:string;active():boolean;groups:Groups;request(source:GroupStateSource,path:string,body:unknown):Promise<any>}){}
   async poll(source:GroupStateSource,write=false){
     const id=source.url+'|'+source.nodeId;
-    if(!this.port.active()||this.busy.has(id)||Date.now()<(this.retry.get(id)??0))return;
+    if(!this.port.active()||this.busy.has(id)||Date.now()<(this.retry.get(id)??0))return false;
     this.busy.add(id);
     try{
       // Download checkpoints before preparing this session's own copy, so an
@@ -51,6 +51,7 @@ export class GroupStateSync {
       }
       if(result.cursor==='')this.observed.delete(id);
       this.retry.delete(id);
+      return true;
     }catch(error){if(this.port.active())this.retry.set(id,Date.now()+15000);throw error;}finally{this.busy.delete(id);}
   }
 }

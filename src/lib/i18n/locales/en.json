@@ -3608,5 +3608,9 @@
   "m_d2b0c8baebee": "The file password must be 10–256 characters and match its confirmation.",
   "m_27e44070015b": "The backup file needs a password of 10–256 characters. Use a separate file password or change your account password.",
   "m_30c7bda9c5cb": "The backup password must be 10–256 characters and match its confirmation.",
-  "m_9c002cdff489": "The backup needs a password of 10–256 characters. Choose a separate backup password."
+  "m_9c002cdff489": "The backup needs a password of 10–256 characters. Choose a separate backup password.",
+  "m_0b8c76ec18ae": "The network request to the node did not complete. We will retry automatically. This is not a key verification result.",
+  "m_bf9ab490f3c0": "The envelope signature or sender could not be verified. The envelope was not acknowledged.",
+  "m_5f1a24204d2a": "Processing the received data did not complete. The exact cause is unknown; receipt has not been confirmed.",
+  "m_019931f0cf8a": "Could not update group data from the node. We will retry automatically."
 }

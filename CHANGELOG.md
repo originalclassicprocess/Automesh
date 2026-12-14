@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.6.4 — V2 group recovery and node reliability (2026-12-14)
+
+Restore blocked group senders, replace interrupted direct handshakes, distinguish
+network failures from verification errors, and embed node 0.5.3 restart/admission
+fixes. Add private peer presence and improved new-backup password controls.
+See docs/RELEASE_0_6_4.md for compatibility and validation.
+
 ## 0.6.3 — compact chat headers and automatic search (2026-12-11)
 
 Keep transfer/node summaries within the chat title column, bounded by two rows

@@ -48,7 +48,7 @@ export class SecureSessions {
   private readonly agreement: SessionAgreement;
   private sessions = new Map<string, Session>();
   private starts = new Map<string, Promise<void>>();
-  private responding = new Set<string>();
+  private responding = new Map<string, number>();
   private generations = new Map<string, number>();
   private waiters = new Map<string, SessionWaiter>();
   private closed = false;
@@ -153,6 +153,7 @@ export class SecureSessions {
     // A previous generation may still be awaiting key generation/signing. Its
     // promise must not suppress the fresh handshake on a replacement route.
     this.starts.delete(peer);
+    this.responding.delete(peer);
     const waiter = this.waiters.get(peer);
     if (waiter) {
       this.waiters.delete(peer);
@@ -171,7 +172,7 @@ export class SecureSessions {
 
   close(): void {
     this.closed = true;
-    for (const peer of new Set([...this.sessions.keys(), ...this.starts.keys(), ...this.responding, ...this.waiters.keys()])) this.drop(peer);
+    for (const peer of new Set([...this.sessions.keys(), ...this.starts.keys(), ...this.responding.keys(), ...this.waiters.keys()])) this.drop(peer);
   }
 
   private async receiveHello(peer: string, bytes: Uint8Array): Promise<void> {
@@ -180,8 +181,8 @@ export class SecureSessions {
       // A duplicate/replayed hello may not replace an authenticated live session.
       throw new Error('secure_hello_duplicate');
     }
-    this.responding.add(peer);
     const generation = this.generations.get(peer) ?? 0;
+    this.responding.set(peer, generation);
     try {
       const id = bytes.slice(5, 21);
       const helloHash = new Uint8Array(await crypto.subtle.digest('SHA-256', buffer(bytes)));
@@ -208,7 +209,8 @@ export class SecureSessions {
         throw error;
       } finally { exchange.secret.fill(0); }
     } finally {
-      this.responding.delete(peer);
+      // An obsolete responder must not release a newer generation's guard.
+      if (this.responding.get(peer) === generation) this.responding.delete(peer);
     }
   }
 
