@@ -4,7 +4,7 @@ import { emptyCourierState } from './courier-state';
 import { createCourierJob, generateCourierKey, signCourier } from './courier-crypto';
 import { cipherDigest } from './offline-crypto';
 import { COURIER_PROTOCOL } from './courier-protocol.js';
-import { deliveryFailure, queueFailure, deliveryDiagnosticMessages, emptyDeliveryDiagnostics } from './delivery-diagnostics';
+import { deliveryFailure, queueFailure, deliveryDiagnosticMessages, emptyDeliveryDiagnostics,fileReceiveFailure } from './delivery-diagnostics';
 import { WebCryptoIdentity } from '$lib/identity/webcrypto';
 import { accountIdFromPublicKey } from '$lib/addressing/account-id.js';
 import { encodeChatContent } from '$lib/chat/message-details';
@@ -15,6 +15,11 @@ async function account() {
   return { identity, address: await accountIdFromPublicKey(await identity.getPublicKeyBytes()) };
 }
 describe('privacy-safe delivery diagnostics', () => {
+  it('records the failed file stage without exposing arbitrary exceptions or private file data',()=>{
+    expect(fileReceiveFailure(Error('secret-file-name token=private'),'save-part',0)).toEqual({stage:'save-part',index:0,code:'unclassified_failure'});
+    expect(fileReceiveFailure(new DOMException('private origin','QuotaExceededError'),'save-part',3)).toEqual({stage:'save-part',index:3,code:'QuotaExceededError'});
+    expect(fileReceiveFailure(Error('attachment_digest_mismatch'),'verify-file',11).code).toBe('attachment_digest_mismatch');
+  });
   it('does not present a network outage or an unknown exception as a signature failure',()=>{
     for(const error of [new TypeError('secret fetch URL'),new DOMException('timeout','AbortError'),Error('node_unavailable')]){
       expect(deliveryFailure(error)).toContain('Сетевой запрос');

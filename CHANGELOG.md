@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.6.5 — file receive recovery (2026-12-14)
+
+Release stalled direct receive ownership when an authenticated node copy is
+available. Preserve an established HTTPS file reader across duplicate socket
+notifications. Retain independent temporary file buffers and report the safe
+stage/error code of interrupted downloads. Node 0.5.3 remains compatible.
+See docs/RELEASE_0_6_5.md for validation and limits.
+
 ## 0.6.4 — V2 group recovery and node reliability (2026-12-14)
 
 Restore blocked group senders, replace interrupted direct handshakes, distinguish

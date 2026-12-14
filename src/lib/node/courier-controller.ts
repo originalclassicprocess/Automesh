@@ -34,7 +34,7 @@ import type {QueueCleanup} from './queue-cleanup';
 import { base64 } from './offline-crypto';
 import {rebindCourierState,verifyNodeKeyTransition,upgradedDeliverySource,verifyDeliverySourceKey} from './key-upgrade';
 import {isFreshIncoming,notifyCommittedIncoming,type CommittedIncomingListener} from '$lib/chat/committed-incoming';
-import { emptyDeliveryDiagnostics, deliveryFailure, queueFailure, type DeliveryDiagnostics } from './delivery-diagnostics';
+import { emptyDeliveryDiagnostics, deliveryFailure, queueFailure, fileReceiveFailure, type FileReceiveStage, type DeliveryDiagnostics } from './delivery-diagnostics';
 export type CourierDelivery = { from: string; job: CourierJob; hop: CourierHop };
 export type CourierReply = ((id: string, receipt: string) => unknown) & {
   source?:DeliverySource;
@@ -758,6 +758,7 @@ export class CourierController {
     if (job.body.attachment && !reply.chunk) throw new Error('attachment_relay_update_required');
     const pendingFile = this.port.state().incomingFiles.find(r => r.job.body.id === job.body.id);
     if (pendingFile) {
+      const previousReply=this.fileReplies.get(job.body.id),sameCourier=pendingFile.job.body.courier===job.body.courier;
       if (pendingFile.job.body.packet !== job.body.packet || !shared&&pendingFile.job.body.from !== job.body.from || JSON.stringify(pendingFile.job.body.attachment) !== JSON.stringify(job.body.attachment)||
           shared&&JSON.stringify(pendingFile.job.body.shared)!==JSON.stringify(shared)) throw new Error('courier_replay_conflict');
       if(shared){
@@ -768,7 +769,10 @@ export class CourierController {
         pendingFile.job=job;pendingFile.hop=hop;
       }
       if(reply.source)pendingFile.source=reply.source;
-      this.fileReplies.set(job.body.id, reply); await this.persist(); return;
+      // Repeated WSS pushes must not downgrade an established HTTPS pull. A
+      // stalled socket would otherwise win again before every retry/poll.
+      if(!sameCourier||!previousReply?.pull||reply.pull)this.fileReplies.set(job.body.id, reply);
+      await this.persist(); return;
     }
     if(shared){
       const accepted=await this.port.groups!.shared!.receive(job.body.from,job,data.from);this.current();
@@ -1133,6 +1137,7 @@ export class CourierController {
       if (!reply?.chunk || !allowed()) continue;
       const release=group&&groupFiles?.claim?groupFiles.claim(group):()=>{};if(!release)continue;
       let receiptSent = false, fileCommitted = false;
+      let stage:FileReceiveStage='verify';
       try {
       validateCourierJob(job, job.body.courier);
       if(job.body.shared)validateSharedManifest(m,peer,this.port.address,id,job.body.shared);
@@ -1152,19 +1157,21 @@ export class CourierController {
         const index = r.nextIndex;
         const request = await signCourier('attachment-request', { protocol: ATTACHMENT_PROTOCOL, from: this.port.address, to: job.body.courier,
           id: m.attachment.id, index, requestId: crypto.randomUUID().replaceAll('-', ''), expiresAt: Date.now() + 30000 }, this.port.identity); this.current();
-        const cipher = await reply.chunk(request, this.abort.signal); this.current();
-        const plain = await decryptAttachmentPart(m, index, cipher); this.current();
+        stage='fetch';const cipher = await reply.chunk(request, this.abort.signal); this.current();
+        stage='decrypt';const plain = await decryptAttachmentPart(m, index, cipher); this.current();
+        stage='save-part';
         try { await io.savePart(peer, id, index, plain); } finally { plain.fill(0); } this.current();
         if (index === 0) this.trace({ downloadStartedAt:Date.now() });
         r.nextIndex++;
         if (group) groupFiles?.progress?.(group, Math.min(m.offer.size, r.nextIndex * m.attachment.chunkBytes), false);
         else io.progress(peer, id, Math.min(m.offer.size, r.nextIndex * m.attachment.chunkBytes), false);
-        await this.persist();
+        stage='persist';await this.persist();
         if (!reply.pull && r.nextIndex < m.attachment.chunks) await this.pace(75);
       }
       if (!cached&&r.nextIndex < m.attachment.chunks) { if (accepted()) this.wake(); continue; }
       const plain = cached??new Uint8Array(m.offer.size); let offset = 0;
       try {
+        stage='load-parts';
         for (let index = 0; !cached&&index < m.attachment.chunks; index++) {
           let bytes: Uint8Array | null = null;
           try { bytes = await io.loadPart(peer, id, index); } catch { this.current(); } this.current();
@@ -1173,7 +1180,8 @@ export class CourierController {
           }
           plain.set(bytes, offset); offset += bytes.length; bytes.fill(0);
         }
-        if (await attachmentHash(plain) !== m.offer.sha256) throw new Error('attachment_digest_mismatch'); this.current();
+        stage='verify-file';if (await attachmentHash(plain) !== m.offer.sha256) throw new Error('attachment_digest_mismatch'); this.current();
+        stage='save-file';
         if (group) await groupFiles!.complete(group, peer, job.body.courier, m.offer, plain);
         else await io.complete(peer, id, plain);
         this.current();
@@ -1182,12 +1190,14 @@ export class CourierController {
         if (this.port.state().acks.length >= 2000) throw new Error('courier_ack_limit');
         this.update({ ...this.port.state(), incomingFiles: this.port.state().incomingFiles.filter(v => v.job.body.id !== id),
           acks: [...this.port.state().acks, { id, sender: peer, digest, receipt, expiresAt: job.body.expiresAt }] });
-        await this.persist(); fileCommitted = true; this.trace({ savedAt: Date.now(), failure: '' });
-        await reply(id.replaceAll('-', ''), receipt); this.current(); receiptSent = true; this.trace({ receiptAt: Date.now() }); this.fileReplies.delete(id);
+        stage='persist';await this.persist(); fileCommitted = true; this.trace({ savedAt: Date.now(), failure: '',fileFailure:undefined });
+        stage='receipt';await reply(id.replaceAll('-', ''), receipt); this.current(); receiptSent = true; this.trace({ receiptAt: Date.now() }); this.fileReplies.delete(id);
+        stage='cleanup';
         await io.cleanup(peer, id, m.attachment.chunks); this.current();
       } finally { plain.fill(0); }
       } catch (error) {
         this.current();
+        this.trace({fileFailure:fileReceiveFailure(error,stage,r.nextIndex)});
         if(!r.source)this.retryAfter = Date.now() + 5000;
         if (fileCommitted) {
           // The full file and retryable signed receipt are durable already.

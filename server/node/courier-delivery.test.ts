@@ -28,7 +28,9 @@ import { signCourier } from '$lib/node/courier-crypto';
 import { COURIER_PROTOCOL } from '$lib/node/courier-protocol.js';
 import { signedNodeRequest } from '$lib/node/client';
 import { emptySessionChats, ensureConversation, receiveMessage, recordSentMessage, setContactState, setDeliveryStatus } from '$lib/chat/session-chats';
-import { deriveChatStoreKey, sealChatData, openSealedChatData, type LocalChatData } from '$lib/chat/local-store';
+import { deriveChatStoreKey, sealChatData, openSealedChatData, saveLocalFileData, loadLocalFileData, deleteLocalFiles, type LocalChatData } from '$lib/chat/local-store';
+import {IDBFactory,IDBKeyRange} from 'fake-indexeddb';
+import {emptyDeliveryDiagnostics} from '$lib/node/delivery-diagnostics';
 const nativeFetch = globalThis.fetch;
 const browserTransports: WebRTCTransport[] = [];
 let directory = ''; let node: Awaited<ReturnType<typeof createHomeNode>> | undefined;
@@ -57,8 +59,9 @@ async function register(url: string, who: Awaited<ReturnType<typeof account>>) {
   ws.send(JSON.stringify({type:'presence_allow',to:node!.courier.address}));
   return ws;
 }
-function client(who: Awaited<ReturnType<typeof account>>, peer: string, lanOnly = false, fileMode = false) {
+function client(who: Awaited<ReturnType<typeof account>>, peer: string, lanOnly = false, fileMode = false, storageKey?:CryptoKey) {
   let state = emptyCourierState(); let saved = state; let fail = false;
+  let diagnostics=emptyDeliveryDiagnostics();
   let chats = setContactState(ensureConversation(emptySessionChats(), peer), peer, 'accepted');
   let other: CourierController;
   const files = new Map<string, Uint8Array>(), parts = new Map<string, Uint8Array>(); let acceptFiles = false;
@@ -70,16 +73,16 @@ function client(who: Awaited<ReturnType<typeof account>>, peer: string, lanOnly 
       offer: (from: string, offer: any, timestamp: number, courierVia: string) => { if (!chats.byPeer[from].messages.some(m => m.id === offer.id)) chats = receiveMessage(chats, { id: offer.id, text: '', from, timestamp, direction: 'incoming', file: offer, fileStatus: 'offered', courierVia }); },
       accepted: () => acceptFiles,
       progress: (_peer: string, id: string, bytes: number) => { const m = chats.byPeer[peer].messages.find(m => m.id === id)!; m.fileProgress = bytes;m.fileStatus='sending'; },
-      complete: async (_peer: string, id: string, bytes: Uint8Array) => { files.set(id, bytes.slice()); chats.byPeer[peer].messages.find(m => m.id === id)!.fileStatus = 'ready'; },
-      savePart: async (_peer: string, id: string, index: number, bytes: Uint8Array) => { parts.set(`${id}:${index}`, bytes.slice()); },
-      loadPart: async (_peer: string, id: string, index: number) => parts.get(`${id}:${index}`)?.slice() ?? null,
-      cleanup: async (_peer: string, id: string, chunks: number) => { for (let i = 0; i < chunks; i++) parts.delete(`${id}:${i}`); },
+      complete: async (_peer: string, id: string, bytes: Uint8Array) => { if(storageKey)await saveLocalFileData(storageKey,who.address,id,bytes);files.set(id, bytes.slice()); chats.byPeer[peer].messages.find(m => m.id === id)!.fileStatus = 'ready'; },
+      savePart: async (_peer: string, id: string, index: number, bytes: Uint8Array) => { if(storageKey)await saveLocalFileData(storageKey,who.address,`${peer}:${id}:courier:${index}`,bytes);else parts.set(`${id}:${index}`, bytes.slice()); },
+      loadPart: async (_peer: string, id: string, index: number) => storageKey?loadLocalFileData(storageKey,who.address,`${peer}:${id}:courier:${index}`):parts.get(`${id}:${index}`)?.slice() ?? null,
+      cleanup: async (_peer: string, id: string, chunks: number) => { if(storageKey)await deleteLocalFiles(who.address,Array.from({length:chunks},(_,i)=>`${peer}:${id}:courier:${i}`));else for (let i = 0; i < chunks; i++) parts.delete(`${id}:${i}`); },
     } } : {}),
-    chats: () => chats, persist: async () => { if (fail) return false; saved = structuredClone(state); return true; },
+    diagnostics:value=>{diagnostics=value;},chats: () => chats, persist: async () => { if (fail) return false; saved = structuredClone(state); return true; },
     receive: m => { chats = receiveMessage(chats, { ...m, direction: 'incoming' }); },
     delivery: (peer, id, status) => { chats = setDeliveryStatus(chats, peer, id, status); },
     publish: async (_peer, bundle) => { await other.accept(who.address, bundle); }, error: () => {}, lanOnly: () => lanOnly }); workers.push(worker);
-  return { worker, phases, state: () => state, chats: () => chats, saved: () => saved, fail: (f: boolean) => { fail = f; },
+  return { worker, phases,diagnostics:()=>diagnostics, state: () => state, chats: () => chats, saved: () => saved, fail: (f: boolean) => { fail = f; },
     connect: (o: CourierController) => { other = o; },
     send: (text: string) => { const id = crypto.randomUUID(); chats = recordSentMessage(chats, peer, { id, text, from: who.address, timestamp: Date.now(), direction: 'outgoing', delivery: 'queued' }); return id; },
     reload: () => { state = restoreCourierState(saved); }, files, parts, acceptFiles: (yes: boolean) => { acceptFiles = yes; },
@@ -113,6 +116,32 @@ afterEach(async () => {
   if (directory) await rm(directory, { recursive: true, force: true }); directory = ''; vi.unstubAllGlobals();
 });
 describe('outgoing courier with authenticated LAN upload and real internet-relay transport', () => {
+  it('receives a multi-batch V2 file with both accounts on one node and encrypted persistent parts',async()=>{
+    vi.stubGlobal('indexedDB',new IDBFactory());
+    vi.stubGlobal('IDBKeyRange',IDBKeyRange);const storage=new Map<string,string>();
+    vi.stubGlobal('localStorage',{getItem:(key:string)=>storage.get(key)??null,setItem:(key:string,value:string)=>storage.set(key,value)});
+    const [alice,bob]=await Promise.all([account(),account()]),endpoint=await start('');
+    vi.stubGlobal('fetch',(url:any,init?:RequestInit)=>nativeFetch(String(url).replace(/^https:/,'http:'),init));
+    const admin=`http://127.0.0.1:${node!.control.address().port}`;
+    for(const who of [alice,bob]){
+      const code=(await(await nativeFetch(admin+'/pair-code',{method:'POST',headers:{Authorization:'Bearer '+'b'.repeat(64)}})).json()).pairCode;
+      await signedNodeRequest(endpoint.url,endpoint.nodeId,who.identity,who.address,'/node/join',{code},new AbortController().signal);
+    }
+    const key=await deriveChatStoreKey(bob.seed,bob.address);
+    const a=client(alice,bob.address,false,true),b=client(bob,alice.address,false,true,key);a.connect(b.worker);b.connect(a.worker);
+    await a.worker.configure(endpoint,true);await b.worker.configure(endpoint,true);
+    await a.worker.publish(bob.address);await b.worker.publish(alice.address);
+    const original=new Uint8Array(344110).fill(93),id=await a.sendFile(original);
+    for(let i=0;i<4&&a.chats().byPeer[bob.address].messages[0].delivery!=='stored';i++)await a.worker.poll();
+    expect(a.chats().byPeer[bob.address].messages[0].delivery).toBe('stored');
+    a.worker.stop();await a.worker.settled();b.acceptFiles(true);
+    for(let i=0;i<5&&!b.files.has(id);i++)await b.worker.poll();
+    expect(b.files.has(id),JSON.stringify({diagnostics:b.diagnostics(),parts:b.state().incomingFiles.map(r=>r.nextIndex)})).toBe(true);
+    expect(b.files.get(id)).toEqual(original);
+    expect(await loadLocalFileData(key,bob.address,id)).toEqual(original);
+    expect(b.state().incomingFiles).toHaveLength(0);expect(b.state().acks.some(ack=>ack.id===id)).toBe(true);
+    expect(node!.courier.attachments.stats().files).toBe(0);
+  },30000);
   it('recovers a lost signed receipt after unlock while signaling fails, without another prekey or duplicate',async()=>{
     const [alice,bob]=await Promise.all([account(),account()]),endpoint=await start('');
     let loseReceipt=false;

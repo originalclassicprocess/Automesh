@@ -1,4 +1,12 @@
+import {safeDeliveryErrorCode} from '$lib/application/delivery-issues';
+export type FileReceiveStage='verify'|'fetch'|'decrypt'|'save-part'|'load-parts'|'verify-file'|'save-file'|'persist'|'receipt'|'cleanup';
+export function fileReceiveFailure(error:unknown,stage:FileReceiveStage,index:number){
+  const known=new Set(['invalid_attachment_part','invalid_attachment_manifest','attachment_digest_mismatch','attachment_transport_closed','file_store_write_failed','file_store_write_aborted','file_store_read_failed','storage_busy']);
+  const code=error instanceof Error&&known.has(error.message)?error.message:error instanceof Error&&['QuotaExceededError','OperationError'].includes(error.name)?error.name:safeDeliveryErrorCode(error);
+  return {stage,index,code};
+}
 export type DeliveryDiagnostics = { envelopeAt: number; savedAt: number; receiptAt: number; failure: string;
+  fileFailure?:ReturnType<typeof fileReceiveFailure>;
   nodeStoredAt?: number; uploadStartedAt?: number; downloadStartedAt?: number;
   inboxAt?: number; inboxFailure?: string; inboxSupported?: boolean;
   remoteInboxAt?: number; remoteInboxFailure?: string; remoteInboxSources?: number;
