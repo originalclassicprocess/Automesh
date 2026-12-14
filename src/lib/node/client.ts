@@ -8,6 +8,7 @@ import {COURIER_PREKEY_PATHS} from './courier-prekeys.js';
 import {RECIPIENT_INBOX_PATHS} from './recipient-inbox.js';
 import {GROUP_QUEUE_PATHS} from './group-queue-protocol';
 import {validateNodeKeyTransition} from '../../../nodes/packages/protocol/src/node-key-transition.js';
+import {nodeRequestClock} from './request-clock';
 
 export type NodeInfo = { protocol: string; nodeId: string; role?: 'home' | 'server'; adminPanel?: boolean; capabilities: string[]; paired: boolean; chatOfflineDelivery: boolean; multiMailbox?: boolean;
   identityVersion?:1|2;identityUpgradePending?:boolean;identityTransition?:ReturnType<typeof validateNodeKeyTransition>;
@@ -124,12 +125,17 @@ export async function signedNodeRequest(url: string, nodeId: string, identity: I
   if (signal.aborted) throw new Error('node_cancelled');
   const body = JSON.stringify(value); const bytes = new TextEncoder().encode(body);
   const digest = hex(new Uint8Array(await crypto.subtle.digest('SHA-256', bytes)));
+  const challengeStarted=performance.now();
   const challenge = await responseJson(await fetch(`${base}/node/challenge`, { method: 'POST', headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ address, method: 'POST', path, digest }), signal, credentials: 'omit', redirect: 'error', cache: 'no-store' }));
   if (!challenge || typeof challenge!=='object' || Array.isArray(challenge)) throw new Error('node_identity_changed');
   const proofChallenge=challenge as Record<string,unknown>;
   if (proofChallenge.nodeId !== nodeId || typeof proofChallenge.challenge!=='string' || !/^[a-f0-9]{64}$/.test(proofChallenge.challenge)) throw new Error('node_identity_changed');
   if (signal.aborted) throw new Error('node_cancelled');
+  // The challenge is obtained over this exact HTTPS origin, with redirects
+  // disabled and the expected nodeId checked above. A remote clock is never
+  // applied globally or used to relax expiry/signature checks on the node.
+  nodeRequestClock.observe(base,nodeId,proofChallenge.expiresAt,challengeStarted,performance.now());
   const publicKey = hex(await identity.getPublicKeyBytes());
   if (signal.aborted) throw new Error('node_cancelled');
   const signature = hex(await identity.sign(nodeProofBytes(nodeId, address, proofChallenge.challenge, 'POST', path, digest)));

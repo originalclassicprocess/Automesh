@@ -35,8 +35,10 @@ import { base64 } from './offline-crypto';
 import {rebindCourierState,verifyNodeKeyTransition,upgradedDeliverySource,verifyDeliverySourceKey} from './key-upgrade';
 import {isFreshIncoming,notifyCommittedIncoming,type CommittedIncomingListener} from '$lib/chat/committed-incoming';
 import { emptyDeliveryDiagnostics, deliveryFailure, queueFailure, fileReceiveFailure, type FileReceiveStage, type DeliveryDiagnostics } from './delivery-diagnostics';
+import {nodeRequestClock} from './request-clock';
 export type CourierDelivery = { from: string; job: CourierJob; hop: CourierHop };
 export type CourierReply = ((id: string, receipt: string) => unknown) & {
+  now?:()=>number;
   source?:DeliverySource;
   pull?: boolean;
   chunk?(request: import('./offline-crypto').Signed<{ protocol: string; from: string; to: string; id: string; index: number; requestId: string; expiresAt: number }>, signal: AbortSignal): Promise<Uint8Array>;
@@ -847,7 +849,7 @@ export class CourierController {
       const directReceipt=post?.directReceipts?.find(proof=>proof.by===this.port.address);
       const result = await request('/inbox/ack', { id, receipt,...directReceipt&&source&&'groupQueue' in source?{directReceipt}:{} });
       if (result.acknowledged !== true) throw new Error('invalid_courier_receipt');
-    }, { pull: true,...source?{source}:{}, chunk: async (proof: Parameters<NonNullable<CourierReply['chunk']>>[0], signal: AbortSignal) => {
+    }, { pull: true,now:()=>{const node=source??this.port.state().node;return node?nodeRequestClock.now(node.url,node.nodeId):Date.now();},...source?{source}:{}, chunk: async (proof: Parameters<NonNullable<CourierReply['chunk']>>[0], signal: AbortSignal) => {
       this.current(); if (signal.aborted) throw new Error('courier_session_closed');
       const { id, index } = proof.body;
       if (attachmentId !== id) { parts.clear(); attachmentId = id; }
@@ -1156,7 +1158,7 @@ export class CourierController {
         if (!accepted()) break;
         const index = r.nextIndex;
         const request = await signCourier('attachment-request', { protocol: ATTACHMENT_PROTOCOL, from: this.port.address, to: job.body.courier,
-          id: m.attachment.id, index, requestId: crypto.randomUUID().replaceAll('-', ''), expiresAt: Date.now() + 30000 }, this.port.identity); this.current();
+          id: m.attachment.id, index, requestId: crypto.randomUUID().replaceAll('-', ''), expiresAt: (reply.now?.()??Date.now()) + 30000 }, this.port.identity); this.current();
         stage='fetch';const cipher = await reply.chunk(request, this.abort.signal); this.current();
         stage='decrypt';const plain = await decryptAttachmentPart(m, index, cipher); this.current();
         stage='save-part';

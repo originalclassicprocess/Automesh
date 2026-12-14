@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.6.6 — node file requests and device clock skew (2026-12-14)
+
+Use a bounded, node-scoped monotonic time estimate for short HTTPS file requests.
+Keep the node's strict expiry and signature checks unchanged. Diagnose rejected
+request format/expiry separately from failed signatures. Automatic device time
+remains recommended for key and message lifetimes. See docs/RELEASE_0_6_6.md.
+
 ## 0.6.5 — file receive recovery (2026-12-14)
 
 Release stalled direct receive ownership when an authenticated node copy is

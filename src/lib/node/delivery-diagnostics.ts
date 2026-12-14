@@ -27,7 +27,8 @@ export function deliveryFailure(error: unknown): string {
   if (code === 'courier_not_saved') return 'Не удалось сохранить сообщение. Подтверждение не отправлено, копия остаётся на ноде.';
   if (code === 'attachment_relay_update_required') return 'Сервер подключения не поддерживает получение файлов. Нужен обновлённый сигналинг.';
   if (code === 'courier_replay_conflict' || code === 'conflicting_message_id') return 'Конфликт повторного сообщения. Конверт не подтверждён.';
-  if (['invalid_courier_signature','invalid_courier_job','courier_identity_changed','node_identity_changed'].includes(code))
+  if(code==='invalid_courier_job')return 'Формат или срок запроса не принят нодой. Проверьте автоматические дату и время устройства. Код: invalid_courier_job.';
+  if (['invalid_courier_signature','courier_identity_changed','node_identity_changed'].includes(code))
     return 'Подпись или отправитель конверта не прошли проверку. Конверт не подтверждён.';
   return 'Обработка полученных данных не завершилась. Подробная причина не определена; получение не подтверждено.';
 }

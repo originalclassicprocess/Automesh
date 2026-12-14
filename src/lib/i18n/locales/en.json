@@ -3613,5 +3613,6 @@
   "m_bf9ab490f3c0": "The envelope signature or sender could not be verified. The envelope was not acknowledged.",
   "m_5f1a24204d2a": "Processing the received data did not complete. The exact cause is unknown; receipt has not been confirmed.",
   "m_019931f0cf8a": "Could not update group data from the node. We will retry automatically.",
-  "m_a6a0ae89eaea": "File receiving failure"
+  "m_a6a0ae89eaea": "File receiving failure",
+  "m_df86daf5ed1e": "The node rejected the request format or expiry. Check automatic date and time on your device. Code: invalid_courier_job."
 }
