@@ -3612,5 +3612,6 @@
   "m_0b8c76ec18ae": "The network request to the node did not complete. We will retry automatically. This is not a key verification result.",
   "m_bf9ab490f3c0": "The envelope signature or sender could not be verified. The envelope was not acknowledged.",
   "m_5f1a24204d2a": "Processing the received data did not complete. The exact cause is unknown; receipt has not been confirmed.",
-  "m_019931f0cf8a": "Could not update group data from the node. We will retry automatically."
+  "m_019931f0cf8a": "Could not update group data from the node. We will retry automatically.",
+  "m_a6a0ae89eaea": "File receiving failure"
 }

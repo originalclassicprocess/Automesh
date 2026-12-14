@@ -10,6 +10,7 @@ import { WebCryptoIdentity } from '$lib/identity/webcrypto';
 import { accountIdFromPublicKey } from '$lib/addressing/account-id.js';
 import { emptySessionChats, ensureConversation, recordSentMessage, receiveFileMessage, restoreChats, saveChats, setContactState, setDeliveryStatus } from '$lib/chat/session-chats';
 import { automaticFileOffers } from '$lib/chat/attachment-policy';
+import { retainSessionFile } from '$lib/application/session-lock';
 async function account() {
   const identity = new WebCryptoIdentity(); await identity.create();
   return { identity, address: await accountIdFromPublicKey(await identity.getPublicKeyBytes()) };
@@ -25,11 +26,14 @@ describe('files through an opaque node without a direct peer connection', () => 
     const endpoint = { url: 'https://node.automesh.space', nodeId: 'a'.repeat(32), address: n.address };
     let sendState = { ...emptyCourierState(), node: endpoint, enabled: true }, receiveState = { ...emptyCourierState(), ...(http ? { node: endpoint } : {}) };
     const encrypted = new Map<number, Uint8Array>(), savedParts = new Map<number, Uint8Array>();
-    let stored: CourierJob | null = null, receipt = '', completed: Uint8Array | null = null,chunkRequests=0;
+    let stored: CourierJob | null = null, receipt = '', completed: Uint8Array | null = null,chunkRequests=0,failReceiverHealth=false;
     const uploadProgress:number[]=[],downloadProgress:number[]=[];
     let receiverCommitted = emptyCourierState();
     const request = async (_url: string, _node: string, _identity: unknown, _address: string, path: string, body: any): Promise<any> => {
-      if (path === '/outbox/status') return { address: n.address, enabled: true, routes: { localInternet: 'connected' }, ...(http ? { inboxProtocol: 'automesh-inbox-v1' } : {}), fileQueue: { protocol: ATTACHMENT_PROTOCOL, maxFileBytes: FILE_POLICY_BYTES } };
+      if (path === '/outbox/status') {
+        if(failReceiverHealth&&_address===b.address)throw Error('node_status_unavailable');
+        return { address: n.address, enabled: true, routes: { localInternet: 'connected' }, ...(http ? { inboxProtocol: 'automesh-inbox-v1' } : {}), fileQueue: { protocol: ATTACHMENT_PROTOCOL, maxFileBytes: FILE_POLICY_BYTES } };
+      }
       if (path === '/inbox/list') return { protocol: 'automesh-inbox-v1', cursor: '', deliveries: _address === b.address && stored && !receipt ? [{
         from: n.address, job: stored, hop: await signCourier('hop', { protocol: COURIER_PROTOCOL, courier: n.address, id, digest: await cipherDigest(stored.body.packet) }, n.identity)
       }] : [] };
@@ -62,7 +66,7 @@ describe('files through an opaque node without a direct peer connection', () => 
       }, accepted: (peer, mid) => receiving.byPeer[peer]?.messages.some(m => m.id === mid && m.fileAccepted === true),
       progress: (peer, mid, bytes) => { downloadProgress.push(bytes);const message = receiving.byPeer[peer].messages.find(m => m.id === mid)!; message.fileProgress = bytes; message.fileStatus = 'receiving'; },
       complete: async (peer, mid, bytes) => { completed = bytes.slice(); receiving.byPeer[peer].messages.find(m => m.id === mid)!.fileStatus = 'ready'; },
-      savePart: async (_peer, _id, index, bytes) => { savedParts.set(index, bytes.slice()); }, loadPart: async (_peer, _id, index) => savedParts.get(index)?.slice() ?? null,
+      savePart: async (_peer, _id, index, bytes) => { retainSessionFile(savedParts,index,bytes); }, loadPart: async (_peer, _id, index) => savedParts.get(index)?.slice() ?? null,
       cleanup: async () => { savedParts.clear(); } } });
     let source = sender(), target = receiver();
     try {
@@ -91,8 +95,18 @@ describe('files through an opaque node without a direct peer connection', () => 
       expect(offers.map(o => o.id)).toEqual([id]); // Both peers are offline; node offer still auto-accepts.
       receiving.byPeer[a.address].messages[0].fileAccepted = true;
       await target.poll(); expect(receipt).toBe(''); expect(savedParts.size).toBe(8); expect(completed).toBeNull();
-      target.stop(); receiveState = restoreCourierState(receiverCommitted); receiving = restoreChats(saveChats(receiving)); target = receiver();
-      if (!http) await target.receive({ from: n.address, job, hop }, reply); await target.poll();
+      if(http&&!interruptedUpload){
+        const staleReply=Object.assign(()=>{}, {chunk:async()=>{throw Error('attachment_transport_closed');}});
+        await target.receive({from:n.address,job,hop},staleReply);
+        // The established pull must finish even when health cannot refresh
+        // the route later in this poll. The duplicate socket route is broken.
+        failReceiverHealth=true;
+        await expect(target.poll()).rejects.toThrow('node_status_unavailable');
+        failReceiverHealth=false;
+      }else{
+        target.stop(); receiveState = restoreCourierState(receiverCommitted); receiving = restoreChats(saveChats(receiving)); target = receiver();
+        if (!http) await target.receive({ from: n.address, job, hop }, reply); await target.poll();
+      }
       }else{await target.poll();expect(chunkRequests).toBe(0);expect(savedParts.size).toBe(0);}
       if(!cached){expect(downloadProgress.some(bytes=>bytes>0&&bytes<original.length)).toBe(true);expect(downloadProgress.at(-1)).toBe(original.length);}
       expect(completed).toEqual(original); expect(receipt).not.toBe(''); expect(receiveState.incomingFiles).toHaveLength(0);

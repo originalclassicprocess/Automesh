@@ -13,6 +13,12 @@ export function clearUnownedFileBytes(bytes: Uint8Array | undefined, retained: I
   bytes.fill(0);
 }
 
+// Storage owns its copy: callers may erase decrypted scratch buffers as soon
+// as a write completes, just as they do after an encrypted IndexedDB write.
+export function retainSessionFile<K>(files: Map<K, Uint8Array>, id: K, bytes: Uint8Array): void {
+  files.set(id, bytes.slice());
+}
+
 export class SessionTasks {
   private readonly pending = new Set<Promise<unknown>>();
   track<T>(work: Promise<T>): Promise<T> {

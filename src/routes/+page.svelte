@@ -180,7 +180,7 @@ import { hasTransparentPixels } from '$lib/chat/transparent-image';
 import { clipboardImages, pastedText } from '$lib/chat/clipboard-images';
 import PastedImages from '$lib/chat/PastedImages.svelte';
 import { SerializedWrites } from '$lib/application/serialized-writes';
-import { SessionTasks, prepareSessionLock, openLockedSession, discardLockedSession, discardOpenedSession, clearUnownedFileBytes, type LockedSession, type OpenedSession } from '$lib/application/session-lock';
+import { SessionTasks, prepareSessionLock, openLockedSession, discardLockedSession, discardOpenedSession, clearUnownedFileBytes, retainSessionFile, type LockedSession, type OpenedSession } from '$lib/application/session-lock';
 import { createImagePreview } from '$lib/chat/image-preview';
 import ImagePlaceholder from '$lib/chat/ImagePlaceholder.svelte';
 import { FileReceiver } from '$lib/application/file-receiver';
@@ -4159,7 +4159,7 @@ async function storeFileBytesNow(peer: string, id: string, bytes: Uint8Array,off
     const write = saveLocalFileData(chatStoreKey, address, storageId, bytes);
     pendingFileWrites.add(write);
     try { await write; } finally { pendingFileWrites.delete(write); }
-  } else sessionFiles.set(storageId, bytes);
+  } else retainSessionFile(sessionFiles, storageId, bytes);
 }
 
 async function getFileBytes(peer: string, id: string): Promise<Uint8Array | null> {
@@ -4328,6 +4328,15 @@ function recoverFileReceives(): void {
   const active = chat;
   for (const lease of receiveSlots.stalled(active)) {
     const split = lease.key.lastIndexOf(':'), peer = lease.key.slice(0,split), id = lease.key.slice(split+1);
+    const queued=courierState.incomingFiles.find(r=>r.job.body.id===id&&r.job.body.from===peer&&!r.group);
+    const entry=sessionChats.byPeer[peer]?.messages.find(m=>m.id===id);
+    if(queued&&queued.job.body.expiresAt>Date.now()&&entry?.fileAccepted&&!entry.fileDeleted&&!['ready','rejected','canceled'].includes(entry.fileStatus??'')){
+      // A stalled direct writer must release its lease before the node reader
+      // can proceed. Do not cancel the shared logical file on the sender.
+      releaseReceiveSlot(lease.key,lease);
+      updateFileEntry(peer,id,{fileStatus:'receiving',fileProgress:Math.min(queued.manifest.offer.size,queued.nextIndex*queued.manifest.attachment.chunkBytes)},'node');
+      courierDelivery?.wake();continue;
+    }
     if (sessionChats.byPeer[peer]?.connection !== 'connected') continue;
     lease.touched = Date.now();
     // Ask again without resetting already verified ordered bytes. Exact retry
