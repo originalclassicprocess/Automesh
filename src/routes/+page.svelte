@@ -4330,7 +4330,7 @@ function recoverFileReceives(): void {
     const split = lease.key.lastIndexOf(':'), peer = lease.key.slice(0,split), id = lease.key.slice(split+1);
     const queued=courierState.incomingFiles.find(r=>r.job.body.id===id&&r.job.body.from===peer&&!r.group);
     const entry=sessionChats.byPeer[peer]?.messages.find(m=>m.id===id);
-    if(queued&&entry?.fileAccepted&&!entry.fileDeleted&&!['ready','rejected','canceled'].includes(entry.fileStatus??'')){
+    if(queued&&queued.job.body.expiresAt>Date.now()&&entry?.fileAccepted&&!entry.fileDeleted&&!['ready','rejected','canceled'].includes(entry.fileStatus??'')){
       // A stalled direct writer must release its lease before the node reader
       // can proceed. Do not cancel the shared logical file on the sender.
       releaseReceiveSlot(lease.key,lease);
