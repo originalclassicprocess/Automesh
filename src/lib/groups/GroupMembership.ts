@@ -157,9 +157,12 @@ export class GroupMembership {
     const leave = !plan.key ? (room.leaving?.by === plan.target ? room.leaving : room.leaves?.find(value => value.by === plan.target && value.epoch <= plan.epoch && value.epoch >= (room.memberSince?.[value.by]??plan.epoch))) : undefined;
     const event = {id:plan.change,epoch,kind:plan.rotate?'recovered' as const:plan.key ? 'added' as const : leave || plan.target === plan.owner ? 'left' as const : 'removed' as const,
       actor:plan.owner,target:plan.target,actorName:room.profiles?.[plan.owner]?.nickname,targetName:room.profiles?.[plan.target]?.nickname};
-    const pastStates=room.receiveOnly&&room.restorePending&&room.mls?[...(room.pastStates??[]).filter(s=>s.epoch!==plan.epoch),{mls:room.mls,epoch:plan.epoch,members:room.members,until:Date.now()+COURIER_TTL}].slice(-GROUP_CHANGE_HISTORY):room.pastStates;
+    const pastStates=(room.receiveOnly&&room.restorePending||removed&&room.repair)&&room.mls?[...(room.pastStates??[]).filter(s=>s.epoch!==plan.epoch),{mls:room.mls,epoch:plan.epoch,members:room.members,until:Date.now()+COURIER_TTL}].slice(-GROUP_CHANGE_HISTORY):room.pastStates;
     const next = { ...room, mls, epoch, pastStates, membershipEvents:restoreMembershipEvents([...(room.membershipEvents ?? []),event]), owner:plan.nextOwner, members:plan.members, leaving,
-      departed:removed ? this.port.self : undefined, offer:undefined, draft:undefined, keys:{}, plan:undefined,
+      // Fresh-leaf recovery deliberately removes and re-adds this account. Keep
+      // its pending signed request alive until the verified repair Welcome;
+      // the intermediate removal must not make that response unreachable.
+      departed:removed && !room.repair ? this.port.self : undefined, offer:undefined, draft:undefined, keys:{}, plan:undefined,
       memberSince:Object.fromEntries(plan.members.map(peer=>[peer,plan.key&&peer===plan.target?epoch:room.memberSince?.[peer]??plan.epoch])),
       memberEpochs:Object.fromEntries(plan.members.map(peer => [
         peer, peer === this.port.self ? epoch : peer === plan.target ? plan.epoch : room.memberEpochs?.[peer] ?? 1,

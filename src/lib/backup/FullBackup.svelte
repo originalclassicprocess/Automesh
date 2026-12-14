@@ -6,6 +6,8 @@
   import { backupLabels, verifiedBackupReceipt, type BackupReceipt } from './dashboard';
   import { onMount } from 'svelte';
   import { loadVault } from '$lib/vault/vault';
+  import PasswordField from '$lib/vault/PasswordField.svelte';
+  import { passwordPolicyError } from '$lib/vault/password-policy';
   import BackupReader from '$lib/vault/BackupReader.svelte';
   import EncryptedBackup from '$lib/vault/EncryptedBackup.svelte';
   import DataBackupReader from './DataBackupReader.svelte';
@@ -28,8 +30,8 @@
   function clearDownload() { if (url) URL.revokeObjectURL(url); url = ''; summary = null; verified = false; }
   async function prepare() {
     if (busy || !password || mode === 'identity') return;
-    if (separatePassword && (archivePassword.length < 8 || archivePassword.length > 1024 || archivePassword !== confirmation)) {
-      error = 'Пароль копии должен быть от 8 до 1024 символов; подтверждение должно совпадать.'; return;
+    if (separatePassword && (passwordPolicyError(archivePassword) || archivePassword !== confirmation)) {
+      error = 'Пароль копии должен быть от 10 до 256 символов; подтверждение должно совпадать.'; return;
     }
     clearDownload(); busy = true; error = ''; notice = '';
     const work = ++token, entered = password, protection = separatePassword ? archivePassword : entered, kind = mode;
@@ -55,7 +57,7 @@
         const code = cause instanceof Error ? cause.message : '';
         error = code === 'backup_too_large' ? 'Копия превышает лимит этой версии — 128 МБ. Файл не создан, данные не обрезаны.' :
           code === 'backup_password' ? 'Неверный текущий пароль.' :
-          code === 'backup_password_short' ? 'Для копии нужен пароль от 8 до 1024 символов. Укажите отдельный пароль копии.' :
+          code === 'backup_password_short' ? 'Для копии нужен пароль от 10 до 256 символов. Укажите отдельный пароль копии.' :
           code === 'backup_file_corrupt' ? 'Одно из локальных вложений повреждено. Копия не создана.' :
           'Не удалось подготовить копию. Проверьте хранилище и повторите. Данные не удалены.';
       }
@@ -106,7 +108,7 @@
     <label>{$i18n.text("Текущий пароль")}<input type="password" autocomplete="current-password" bind:value={password} disabled={busy} /></label>
     <label class="option"><input type="checkbox" bind:checked={separatePassword} disabled={busy} onchange={() => { archivePassword = ''; confirmation = ''; }} /> {$i18n.text("Использовать отдельный пароль для этой копии")}</label>
     {#if separatePassword}
-      <label>{$i18n.text("Пароль новой копии")}<input type="password" autocomplete="new-password" minlength="8" maxlength="1024" bind:value={archivePassword} disabled={busy} /></label>
+      <PasswordField id="backup-new-password" label={$i18n.text("Пароль новой копии")} bind:value={archivePassword} disabled={busy} />
       <label>{$i18n.text("Повторите пароль копии")}<input type="password" autocomplete="new-password" maxlength="1024" bind:value={confirmation} disabled={busy} /></label>
     {/if}
     <p class="help-text">{$i18n("m_ed8d160f64f0", {v0: (separatePassword ? $i18n.text("Копия открывается отдельным паролем. Не теряйте его.") : $i18n.text("Копия защищена текущим паролем аккаунта."))})}</p>

@@ -12,6 +12,7 @@ export type NodeState = SignalingEndpoint & { status: TransportStatus; alias: bo
 type Managed = Transport & {
   getRegistryId(): string | undefined;
   releasePeer(peer: string): void;
+  revokePeer?(peer: string): void;
   onPeerFailure(cb: (peer: string) => void): void;
   onCourier?(cb: (data: CourierDelivery, reply: CourierReply) => void): void;
   resume?(): Promise<void>;
@@ -39,6 +40,7 @@ export class RoutedWebRTCTransport implements Transport {
   private routes = new Map<string, Node>();
   private connected = new Set<string>();
   private desired = new Set<string>();
+  private policyPeers = new Set<string>();
   private trying = new Map<string, Promise<void>>();
   private tried = new Map<string, Set<string>>();
   private retry = new Map<string, ReturnType<typeof setTimeout>>();
@@ -83,7 +85,8 @@ export class RoutedWebRTCTransport implements Transport {
   constructor(endpoints: SignalingEndpoint[], quickReserve = false,
     private readonly factory = (endpoint: SignalingEndpoint, admitPeer: (peer: string) => boolean): Managed =>
       new WebRTCTransport([endpoint], { admitPeer }),
-    private readonly probe = probeSignaling, receiveUrls: Iterable<string> = []) {
+    private readonly probe = probeSignaling, receiveUrls: Iterable<string> = [],
+    private readonly allowIncomingPeer?: (peer: string) => boolean) {
     this.quick = quickReserve;
     this.receiveUrls = new Set(receiveUrls);
     this.configureNodes(endpoints);
@@ -220,6 +223,10 @@ export class RoutedWebRTCTransport implements Transport {
 
   private admit(node: Node, peer: string): boolean {
     if (!this.running || !this.nodes.includes(node) || !peer || peer === this.self || this.directPeers.has(peer)) return false;
+    // Unsolicited signaling must not create ICE or reveal an address before
+    // application policy has explicitly selected this peer (contact/group).
+    if (!(this.allowIncomingPeer?.(peer) ?? this.desired.has(peer))) return false;
+    if (this.allowIncomingPeer) this.policyPeers.add(peer);
     const current = this.routes.get(peer);
     if (this.connected.has(peer)) return current === node;
     if (current && current !== node) { this.routes.delete(peer); current.transport.releasePeer(peer); }
@@ -325,6 +332,7 @@ export class RoutedWebRTCTransport implements Transport {
 
   private async maintain(): Promise<void> {
     if (!this.running || this.policyBlocked) return;
+    for (const peer of this.policyPeers) if (this.allowIncomingPeer && !this.allowIncomingPeer(peer)) this.revokePeer(peer);
     await this.warmLan();
     if (this.quick) await this.warmNodes();
     else if (!this.nodes.some((node) => node.status === 'connected')) await this.warmNodes(true);
@@ -350,6 +358,7 @@ export class RoutedWebRTCTransport implements Transport {
   connect(peer: Peer): Promise<void> {
     if (!this.running || !peer.address || peer.address === this.self) return Promise.reject(new Error('invalid_peer_address'));
     this.desired.add(peer.address);
+    if (this.allowIncomingPeer?.(peer.address)) this.policyPeers.add(peer.address);
     if (this.direct.hasPeer(peer.address) || this.direct.hasPendingPeer(peer.address)) return Promise.resolve();
     if (!this.nodes.length) return Promise.reject(new Error('direct_pairing_required'));
     if (this.routes.has(peer.address)) return Promise.resolve();
@@ -362,14 +371,27 @@ export class RoutedWebRTCTransport implements Transport {
     return pending;
   }
 
+  revokePeer(peer: string): void {
+    this.policyPeers.delete(peer);
+    this.desired.delete(peer); this.cancelRetry(peer); this.cancelDeadline(peer);
+    this.tried.delete(peer); this.retryCount.delete(peer);
+    const node = this.routes.get(peer);
+    if (node) this.dropRoute(peer, node);
+    for (const candidate of this.nodes) {
+      if (candidate.transport.revokePeer) candidate.transport.revokePeer(peer);
+      else candidate.transport.releasePeer(peer);
+    }
+    this.direct.closePeer(peer);
+  }
+
   private async attemptPeer(peer: string): Promise<void> {
     const attempted = this.tried.get(peer) ?? new Set<string>();
     for (const node of this.nodes) {
-      if (!this.running || this.directPeers.has(peer) || this.routes.has(peer)) return;
+      if (!this.running || !this.desired.has(peer) || this.directPeers.has(peer) || this.routes.has(peer)) return;
       if (attempted.has(node.endpoint.url)) continue;
       this.markTried(peer, node);
       if (!await this.ensureNode(node)) continue;
-      if (!this.running || this.directPeers.has(peer) || this.routes.has(peer)) return;
+      if (!this.running || !this.desired.has(peer) || this.directPeers.has(peer) || this.routes.has(peer)) return;
       this.routes.set(peer, node);
       this.armDeadline(peer, node);
       try { await node.transport.connect(this.peer(peer)); return; }
@@ -442,6 +464,7 @@ export class RoutedWebRTCTransport implements Transport {
 
   async disconnect(): Promise<void> {
     this.running = false;
+    this.policyPeers.clear();
     for (const node of this.nodes) for (const cb of this.introductionClosed) cb(node.endpoint.url);
     this.introductionAttempts.clear();
     if (this.maintenance) clearInterval(this.maintenance);

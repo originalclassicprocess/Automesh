@@ -102,10 +102,10 @@ class Fabric {
     if (this.unavailable.has(url)) throw new Error('node_unreachable');
     return { registryId: this.ids.get(url) };
   });
-  router(endpoints = [internet, lan], quick = false) {
+  router(endpoints = [internet, lan], quick = false, allowed: (peer: string) => boolean = () => true) {
     const router = new RoutedWebRTCTransport(endpoints, quick, (endpoint, admit) => {
       const child = new FakeNode(endpoint, admit, this); this.created.push(child); return child;
-    }, this.probe);
+    }, this.probe, [], allowed);
     live.push(router); return router;
   }
 }
@@ -114,6 +114,17 @@ const message = (from: string, to: string): TransportMessage => ({ from, to, pay
   signature: new Uint8Array(), timestamp: 1, messageId: 'sample', ttl: 1 });
 
 describe('per-peer network routes', () => {
+  it('requires live contact policy before accepting a new route and revokes blocked peers', async () => {
+    const fabric = new Fabric(), approved = new Set<string>();
+    const a = fabric.router([internet]), b = fabric.router([internet], false, peer => approved.has(peer));
+    await a.init('alice'); await b.init('bob');
+    const bob = fabric.created.find(node => node.address === 'bob')!;
+    expect(bob.admit('alice')).toBe(false); expect(b.getPeerRoutes()).toEqual({});
+    approved.add('alice'); await a.connect(peer('bob'));
+    expect((await b.discover()).map(p => p.address)).toEqual(['alice']);
+    approved.delete('alice'); await (b as any).maintain();
+    expect(await b.discover()).toEqual([]); expect(bob.admit('alice')).toBe(false);
+  });
   it('drops a failed send route without replaying old ciphertext, then reconnects', async () => {
     vi.useFakeTimers();
     const fabric = new Fabric(), a = fabric.router([internet]), b = fabric.router([internet]);

@@ -18,6 +18,35 @@ function pair(version: 1 | 2 = 1) {
 }
 
 describe.each([1, 2] as const)('authenticated online session keys v%s', version => {
+  it('accepts a fresh hello on a replacement route while an old responder is still generating keys',async()=>{
+    const {alice,bob,ready}=pair(version),agreement=(bob as any).agreement,original=agreement.respond.bind(agreement);
+    let release!:()=>void;const blocked=new Promise<void>(resolve=>{release=resolve;});
+    const respond=vi.spyOn(agreement,'respond').mockImplementationOnce(async(...args:unknown[])=>{await blocked;return original(...args);});
+    try{
+      await alice.start('bob');await vi.waitFor(()=>expect(respond).toHaveBeenCalledTimes(1));
+      alice.drop('bob');bob.drop('alice');await alice.start('bob');
+      await vi.waitFor(()=>expect(ready).toHaveLength(2));
+      release();await vi.waitFor(()=>expect(respond).toHaveBeenCalledTimes(2));
+      const packet=await alice.encrypt('bob',new Uint8Array([7]));
+      expect(await bob.receive('alice',packet)).toEqual(new Uint8Array([7]));
+    }finally{release();alice.close();bob.close();respond.mockRestore();}
+  });
+  it('starts fresh keys after a route drop even while old key generation is pending', async () => {
+    const { alice, bob, ready } = pair(version);
+    const agreement = (alice as any).agreement, original = agreement.generate.bind(agreement);
+    let release!: () => void;
+    const blocked = new Promise<void>(resolve => { release = resolve; });
+    const generate = vi.spyOn(agreement, 'generate').mockImplementationOnce(async () => { await blocked; return original(); });
+    try {
+      const old = alice.start('bob'); alice.drop('bob');
+      await alice.start('bob');
+      await vi.waitFor(() => expect(ready).toHaveLength(2));
+      release(); await old;
+      const encrypted = await alice.encrypt('bob', new Uint8Array([9]));
+      expect(await bob.receive('alice', encrypted)).toEqual(new Uint8Array([9]));
+      expect(generate).toHaveBeenCalledTimes(2);
+    } finally { release(); generate.mockRestore(); alice.close(); bob.close(); }
+  });
   it('rejects a self handshake immediately instead of retaining an impossible waiter', async () => {
     const session = new SecureSessions('self', async () => { throw new Error('unexpected_network'); }, () => {});
     try { await expect(session.encrypt('self', new Uint8Array([1]))).rejects.toThrow('secure_invalid_peer'); }

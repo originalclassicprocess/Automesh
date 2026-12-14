@@ -92,6 +92,12 @@ export function normalizeNodeInfo(raw: unknown): NodeInfo {
 }
 async function responseJson(response: Response, limit = 512 * 1024) {
   if (response.redirected) throw new Error('node_redirect');
+  // Reverse proxies may return HTML without reaching the node runtime. Do not
+  // interpret a temporary HTTP outage as malformed cryptographic data.
+  if (response.status >= 500) {
+    await response.body?.cancel();
+    throw new Error('node_unavailable');
+  }
   const reader = response.body?.getReader(); if (!reader) throw new Error('node_empty_response');
   const decoder = new TextDecoder(); const parts: string[] = []; let bytes = 0;
   try {

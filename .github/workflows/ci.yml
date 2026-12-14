@@ -103,5 +103,8 @@ jobs:
       - name: V2 files and text between Chromium and Firefox without nodes
         run: node scripts/test-p2p-file-browser.mjs .release/browser-qa/node_modules --firefox
 
+      - name: Private presence, V2 native routes and offline courier receipts
+        run: node scripts/test-private-signaling-browser.mjs .release/browser-qa/node_modules
+
       - name: Compact chat headers, automatic search and explicit filters
         run: node scripts/test-global-search-backups.mjs .release/browser-qa/node_modules --search-only

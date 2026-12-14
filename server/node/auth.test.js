@@ -24,12 +24,14 @@ describe('node proof authentication', () => {
     const results = await Promise.allSettled([auth.verify(value, 'POST', path, body), auth.verify(value, 'POST', path, body)]);
     expect(results.map(item => item.status).sort()).toEqual(['fulfilled', 'rejected']);
   });
-  it('bounds challenge memory and expires old anonymous challenges', () => {
+  it('issues bounded stateless challenges without retaining anonymous request fields', async () => {
     let now = 1000; const auth = new NodeAuth('a'.repeat(32), () => now);
-    for (let i = 0; i < 256; i++) auth.issue({ address, method: 'POST', path, digest, ignored: 'large unrelated data' });
-    expect(() => auth.issue({ address, method: 'POST', path, digest })).toThrow('too_many_challenges');
-    expect([...auth.challenges.values()][0].ignored).toBeUndefined();
-    now += 30_000; expect(auth.issue({ address, method: 'POST', path, digest }).challenge).toHaveLength(64);
+    const issued = await proof(auth);
+    for (let i = 0; i < 1024; i++) auth.issue({ address, method: 'POST', path, digest, ignored: 'large unrelated data' });
+    expect(auth.spent.size).toBe(0); expect(auth.verifying.size).toBe(0);
+    expect(auth).not.toHaveProperty('challenges');
+    now += 30_000; await expect(auth.verify(issued,'POST',path,body)).rejects.toThrow('unauthorized');
+    expect(auth.issue({ address, method: 'POST', path, digest }).challenge).toHaveLength(64);
   });
   it('checks Account ID against the signing public key', async () => {
     const auth = new NodeAuth('a'.repeat(32)); const value = await proof(auth);

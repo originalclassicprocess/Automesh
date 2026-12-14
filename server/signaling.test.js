@@ -30,6 +30,7 @@ async function register(socket, address) {
   const response = JSON.parse(first.toString());
   if (address.startsWith('peer-')) {
     expect(response).toMatchObject({ type: 'registered', address });
+    await allowFixturePeers(socket);
     return response;
   }
   expect(response).toMatchObject({ type: 'register_challenge', address });
@@ -46,7 +47,22 @@ async function register(socket, address) {
   const [second] = await once(socket, 'message');
   const registered = JSON.parse(second.toString());
   expect(registered).toMatchObject({ type: 'registered', address });
+  await allowFixturePeers(socket);
   return registered;
+}
+
+// These routing fixtures represent already approved contacts. Privacy denial
+// and unknown-contact behavior are exercised separately in node admission tests.
+async function allowFixturePeers(socket) {
+  const barrier = new Promise(resolve => {
+    const listener = raw => {
+      if (JSON.parse(raw.toString()).reason === 'unknown_type') { socket.off('message', listener); resolve(); }
+    };
+    socket.on('message', listener);
+  });
+  for (const to of [...accountById.keys(), 'peer-aaaaaaaa', 'peer-bbbbbbbb'])
+    socket.send(JSON.stringify({ type: 'presence_allow', to }));
+  socket.send(JSON.stringify({ type: 'fixture_barrier' })); await barrier;
 }
 
 async function connect(address) {
@@ -80,7 +96,7 @@ describe('signaling server', () => {
     expect(JSON.parse((await delivery)[0].toString())).toEqual({type:'introduction',protocol:INTRODUCTION_PROTOCOL,kind:'open',from:aliceId,to:bobId});
     const missing = once(alice,'message');
     alice.send(JSON.stringify({type:'introduction',protocol:INTRODUCTION_PROTOCOL,kind:'open',to:missingId}));
-    expect(JSON.parse((await missing)[0].toString())).toMatchObject({type:'introduction_unavailable',reason:'peer_offline',address:missingId});
+    expect(JSON.parse((await missing)[0].toString())).toMatchObject({type:'introduction_accepted',address:missingId});
     const late = await connect(missingId), seen=[]; late.on('message',raw=>seen.push(JSON.parse(raw.toString())));
     const barrier=once(alice,'message');alice.send(JSON.stringify({type:'connect_request',to:fourthId}));await barrier;
     expect(seen).toEqual([]);
@@ -455,7 +471,13 @@ describe('signaling server', () => {
     const duplicate = new WebSocket(`ws://127.0.0.1:${server.address().port}`);
     clients.push(duplicate);
     await once(duplicate, 'open');
+    const challenge = once(duplicate, 'message');
     duplicate.send(JSON.stringify({ type: 'register', address: aliceId }));
+    const response = JSON.parse((await challenge)[0].toString());
+    expect(response.type).toBe('register_challenge');
+    const signature = await webcrypto.subtle.sign({ name: 'ECDSA', hash: 'SHA-256' }, accounts[0].privateKey,
+      registrationProofBytes(aliceId, response.challenge));
+    duplicate.send(JSON.stringify({ type: 'register_proof', address: aliceId, publicKey: Buffer.from(accounts[0].publicKey).toString('hex'), signature: Buffer.from(signature).toString('hex') }));
     const [code] = await once(duplicate, 'close');
     expect(code).toBe(1008);
   });

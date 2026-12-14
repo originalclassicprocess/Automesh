@@ -82,12 +82,14 @@ it('provides same-port WebSocket signaling but rejects unauthenticated diagnosti
   const closed = once(ws, 'close'); ws.send(JSON.stringify({ type: 'register', address: 'peer-aaaaaaaa' }));
   expect((await closed)[0]).toBe(1008);
 });
-it('rejects a foreign browser origin before registration and bounds total live sockets', async () => {
+it('rejects foreign origins and bounds anonymous sockets separately from authenticated capacity', async () => {
   const url = (await start(undefined, 1)).replace('http:', 'ws:') + '/signal';
   const foreign = new WebSocket(url, { origin: 'https://evil.example' }); sockets.push(foreign);
   const rejected = once(foreign, 'unexpected-response'); foreign.on('error', () => {});
   const [, response] = await rejected; expect(response.statusCode).toBe(401); response.destroy();
-  const first = new WebSocket(url, { origin: 'https://automesh.space' }); sockets.push(first); await once(first, 'open');
+  for (let i = 0; i < 8; i++) {
+    const pending = new WebSocket(url, { origin: 'https://automesh.space' }); sockets.push(pending); await once(pending, 'open');
+  }
   const second = new WebSocket(url, { origin: 'https://automesh.space' }); sockets.push(second);
   const full = once(second, 'unexpected-response'); second.on('error', () => {});
   const [, fullResponse] = await full; expect(fullResponse.statusCode).toBe(401); fullResponse.destroy();

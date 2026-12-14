@@ -34,7 +34,7 @@ import type {QueueCleanup} from './queue-cleanup';
 import { base64 } from './offline-crypto';
 import {rebindCourierState,verifyNodeKeyTransition,upgradedDeliverySource,verifyDeliverySourceKey} from './key-upgrade';
 import {isFreshIncoming,notifyCommittedIncoming,type CommittedIncomingListener} from '$lib/chat/committed-incoming';
-import { emptyDeliveryDiagnostics, deliveryFailure, type DeliveryDiagnostics } from './delivery-diagnostics';
+import { emptyDeliveryDiagnostics, deliveryFailure, queueFailure, type DeliveryDiagnostics } from './delivery-diagnostics';
 export type CourierDelivery = { from: string; job: CourierJob; hop: CourierHop };
 export type CourierReply = ((id: string, receipt: string) => unknown) & {
   source?:DeliverySource;
@@ -130,6 +130,7 @@ export class CourierController {
   private groupStateSync?:GroupStateSync;
   private groupReceiptOffsets=new Map<string,number>();
   private groupPolls=new Map<string,Promise<void>>();
+  private groupInboxFailures=new Map<string,string>();
   private groupInboxes=new Map<string,{at:number;cursor:string}>();
   private sharedSupported=false;
   constructor(private port: Port) {
@@ -514,7 +515,7 @@ export class CourierController {
     this.health.queue=readQueueSnapshot(health);
     this.health.identityUpgradePending=health.identityUpgradePending===true;
     if(health.groupStateProtocol==='automesh-group-state-v1'&&this.groupStateSync){
-      try{await this.groupStateSync.poll(this.port.state().node!,this.port.state().enabled);}catch(error){this.current();this.trace({failure:deliveryFailure(error)});}
+      try{if(await this.groupStateSync.poll(this.port.state().node!,this.port.state().enabled))this.trace({groupStateFailure:''});}catch(error){this.current();this.trace({groupStateFailure:queueFailure(error)});}
     }
     this.sharedSupported=health.groupQueueProtocol===GROUP_QUEUE_PROTOCOL;
     this.report('connected',health.routes?.localInternet==='connected'?'connected':health.routes?.internet??health.status??'connecting',health.routes?.lan);
@@ -917,6 +918,8 @@ export class CourierController {
       const source=bundle.body.senderQueue;
       if(source&&this.sourceAllowed(source))sources.set(source.url+'|'+source.nodeId,{url:source.url,nodeId:source.nodeId,address:source.address,groupQueue:true});
     }
+    for(const key of this.groupInboxFailures.keys())if(!sources.has(key))this.groupInboxFailures.delete(key);
+    this.trace({groupInboxFailure:[...new Set(this.groupInboxFailures.values())].join(' ')});
     for(const [key,source]of sources){
       if(this.groupPolls.size>=2)break;
       if(this.groupPolls.has(key)||Date.now()-(this.groupInboxes.get(key)?.at??0)<5000)continue;
@@ -947,8 +950,13 @@ export class CourierController {
           }
         }
         this.groupInboxes.set(key,{at:Date.now(),cursor:result.cursor});
+        this.groupInboxFailures.delete(key);
+        this.trace({groupInboxFailure:[...new Set(this.groupInboxFailures.values())].join(' ')});
         if(result.deliveries.length||result.cursor)this.wake();
-      })().catch(error=>{if(this.active)this.trace({remoteInboxFailure:deliveryFailure(error)});}).finally(()=>this.groupPolls.delete(key));
+      })().catch(error=>{if(this.active&&sources.has(key)){
+        this.groupInboxFailures.set(key,queueFailure(error));
+        this.trace({groupInboxFailure:[...new Set(this.groupInboxFailures.values())].join(' ')});
+      }}).finally(()=>this.groupPolls.delete(key));
       this.groupPolls.set(key,task);
     }
   }

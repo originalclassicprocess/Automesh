@@ -1,4 +1,5 @@
 import { groupHistory, normalizeBackupScope } from './selection';
+import { assertNewBackupPassword } from '$lib/vault/password-policy';
 import { isValidAccountId } from '$lib/addressing/bech32m.js';
 import { normalizeLocalChatData, type LocalChatData } from '$lib/chat/local-store';
 import { sha256Hex } from '$lib/chat/file-transfer';
@@ -65,6 +66,7 @@ export function isDataBackup(header: Uint8Array): boolean {
 export async function createDataBackup(options: { accountId: string; password: string; profile: BackupProfile;
   language?: 'en' | 'ru'; guard?: () => void }): Promise<{ file: Blob; summary: FullBackupContents['summary']; backupId: string }> {
   const guard = options.guard ?? (() => {}); guard();
+  assertNewBackupPassword(options.password);
   if (!isValidAccountId(options.accountId) || options.profile.accountId !== options.accountId) throw new Error('backup_wrong_account');
   const profile = { ...options.profile, data: dataOnlyChatData(options.profile.data) };
   const referenced = referencedBackupFiles(profile.data);

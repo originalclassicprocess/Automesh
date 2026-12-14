@@ -8,23 +8,52 @@ import {openGroupArchive,type GroupArchive} from './recovery';
 import {restoreGroups,type GroupRooms} from './storage';
 import {parseGroupFrame} from './protocol';
 
-async function fixture(count=3){
+async function fixture(count=3,late:number[]=[]){
   const accounts=await Promise.all(Array.from({length:count},(_,i)=>i+1).map(async n=>{const seed=new Uint8Array(32).fill(n),identity=new PostQuantumIdentity();
     await identity.fromSeed(seed);const address=await accountIdFromPublicKey(await identity.getPublicKeyBytes());
     return {identity,address,key:await deriveChatStoreKey(seed,address)};}));
-  const rooms:GroupRooms[]=accounts.map(()=>[]),offline=new Set<number>(),errors:unknown[]=[];
+  const rooms:GroupRooms[]=accounts.map(()=>[]),offline=new Set<number>(late),errors:unknown[]=[];
   const controllers=accounts.map((a,index)=>new GroupController({self:a.address,identity:a.identity,active:()=>true,
     contact:()=>true,allowed:()=>true,nodeEnabled:()=>true,recoveryKey:()=>a.key,rooms:()=>rooms[index],
     save:async value=>{rooms[index]=restoreGroups(structuredClone(value));},
     transport:{ready:peer=>!offline.has(index)&&!offline.has(accounts.findIndex(a=>a.address===peer)),send:async(peer,frame)=>{
       const target=accounts.findIndex(a=>a.address===peer);if(offline.has(index)||offline.has(target))throw Error('offline');
-      const parsed=parseGroupFrame(frame);expect(parsed).toBeTruthy();queueMicrotask(()=>void controllers[target].receive(a.address,parsed).catch(e=>errors.push(e)));}}}));
+      const parsed=parseGroupFrame(frame);if(!parsed)errors.push(Error('invalid_frame:'+frame.type));expect(parsed).toBeTruthy();queueMicrotask(()=>void controllers[target].receive(a.address,parsed).catch(e=>errors.push(e)));}}}));
   const group=await controllers[0].create('Durable group',accounts.slice(1).map(a=>a.address));
-  await vi.waitFor(()=>expect(rooms[1][0]).toBeDefined());for(const controller of controllers.slice(1))await controller.accept(group);
+  for(let index=1;index<count;index++){
+    if(offline.delete(index)){controllers[0].peerOnline(accounts[index].address);controllers[index].peerOnline(accounts[0].address);}
+    await vi.waitFor(()=>expect(!!rooms[index][0]).toBe(true));await controllers[index].accept(group);
+  }
   await vi.waitFor(()=>expect(rooms.every(([room])=>!!room.mls)).toBe(true),{timeout:10000});
   await Promise.all(controllers.map(c=>c.settled()));
   return {accounts,rooms,controllers,group,offline,errors,close:()=>{controllers.forEach(c=>c.close());accounts.forEach(a=>a.identity.dispose());}};
 }
+
+it('answers a signed fresh-key request even when the member already has the same group context',async()=>{
+  const f=await fixture(4);
+  try{
+    expect(await groupContextFingerprint(f.rooms[0][0])).toBe(await groupContextFingerprint(f.rooms[1][0]));
+    await f.controllers[1].repairGroup(f.group);
+    await vi.waitFor(()=>expect(!!f.rooms[1][0].repair,JSON.stringify({epochs:f.rooms.map(r=>r[0].epoch??1),departed:f.rooms.map(r=>!!r[0].departed),errors:f.errors.map(e=>e instanceof Error?e.message:'unknown')})).toBe(false),{timeout:25000});
+    await Promise.all(f.controllers.map(c=>c.settled()));
+    const id=await f.controllers[1].send(f.group,'Recovered sender');
+    await vi.waitFor(()=>expect(f.rooms.every(([room])=>room.entries.some(e=>e.id===id))).toBe(true),{timeout:10000});
+    expect(f.errors).toEqual([]);
+  }finally{f.close();}
+},60000);
+
+it('lets all four initial V2 invitees send after two arrive late',async()=>{
+  const f=await fixture(4,[2,3]);
+  try{
+    for(let i=0;i<4;i++){
+      expect(!!f.rooms[i][0].repair||!!f.rooms[i][0].receiveOnly).toBe(false);
+      const id=await f.controllers[i].send(f.group,'Initial member '+i);
+      await vi.waitFor(()=>expect(f.rooms.every(([room])=>room.entries.some(e=>e.id===id))).toBe(true),{timeout:10000});
+      await vi.waitFor(()=>expect(f.rooms[i][0].entries.find(e=>e.id===id)?.receivedBy?.length).toBe(3),{timeout:10000});
+    }
+    expect(f.errors).toEqual([]);
+  }finally{f.close();}
+},30000);
 
 it('restores a missing local group from its own encrypted checkpoint and replays missed removal/settings without online peers',async()=>{
   const f=await fixture();

@@ -30,13 +30,14 @@ type SignalingMessage =
   | { type: 'register_challenge'; address: string; challenge: string }
   | { type: 'register_proof'; address: string; publicKey: string; signature: string }
   | { type: 'watch_peer'; to: string }
+  | { type: 'presence_allow' | 'presence_revoke'; to: string }
   | { type: 'connect_request'; to: string; from: string }
   | { type: 'offer';        to: string; from: string; attemptId: string; sdp: RTCSessionDescriptionInit }
   | { type: 'answer';       to: string; from: string; attemptId: string; sdp: RTCSessionDescriptionInit }
   | { type: 'candidate';    to: string; from: string; attemptId: string; candidate: RTCIceCandidateInit }
   | { type: 'peer_online';  address: string }
   | { type: 'peer_offline'; address: string }
-  | { type: 'registered'; address: string; iceMode?: 'lan'; registryId?: string; attachmentProtocol?: string; introductionProtocol?: string }
+  | { type: 'registered'; address: string; iceMode?: 'lan'; registryId?: string; attachmentProtocol?: string; introductionProtocol?: string; presenceProtocol?: string }
   | { type: 'peer_unavailable'; address: string; attemptId: string }
   | ({ type: 'courier_delivery'; to: string } & CourierDelivery)
   | { type: 'courier_receipt'; to: string; id: string; receipt: string }
@@ -88,6 +89,8 @@ export class WebRTCTransport implements Transport {
   private attemptIds = new Map<string, string>();
   private connectedPeers = new Set<string>();
   private desiredPeers = new Set<string>();
+  private presencePeers = new Set<string>();
+  private privatePresence = false;
   private queuedSends = new Map<string, QueuedSend[]>();
   private connectionTimers = new Map<string, ReturnType<typeof setTimeout>>();
   private peerReconnectTimers = new Map<string, ReturnType<typeof setTimeout>>();
@@ -163,6 +166,11 @@ export class WebRTCTransport implements Transport {
     this.cleanupPeer(peer);
     this.rejectQueued(peer, 'route_released');
   }
+  revokePeer(peer: string): void {
+    this.presencePeers.delete(peer);
+    if (this.privatePresence && this.signalingReady) this.wsSend({ type: 'presence_revoke', to: peer });
+    this.releasePeer(peer);
+  }
 
   async isAvailable(): Promise<boolean> {
     return typeof RTCPeerConnection !== 'undefined';
@@ -183,8 +191,10 @@ export class WebRTCTransport implements Transport {
     const address = peer.address;
     if (!address || address === this.myAddress) throw new Error('invalid_peer_address');
     this.desiredPeers.add(address);
+    this.presencePeers.add(address);
     if (this.connections.has(address)) return;
     if (!this.signalingReady || this.ws?.readyState !== WebSocket.OPEN) throw new Error('signaling_unavailable');
+    if (this.privatePresence) this.wsSend({ type: 'presence_allow', to: address });
     // The lower address creates the offer. The higher address can still start
     // a conversation by asking that peer to create it.
     if (this.myAddress > address) {
@@ -207,6 +217,7 @@ export class WebRTCTransport implements Transport {
     for (const address of [...this.connections.keys()]) this.cleanupPeer(address);
     for (const address of [...this.queuedSends.keys()]) this.rejectQueued(address, 'transport_disconnected');
     this.desiredPeers.clear();
+    this.presencePeers.clear();
     this.peerReconnectAttempts.clear();
     this.pendingCandidates.clear();
     this.pendingLocalCandidates.clear();
@@ -391,6 +402,7 @@ export class WebRTCTransport implements Transport {
                 (challenged || !isValidAccountId(this.myAddress))) {
               registered = true;
               this.signalingReady = true;
+              this.privatePresence = msg.presenceProtocol === 'automesh-private-presence-v1';
               this.attachmentRelay = msg.attachmentProtocol === ATTACHMENT_PROTOCOL;
               this.introductionRelay = msg.introductionProtocol === INTRODUCTION_PROTOCOL;
               this.registryId = typeof msg.registryId === 'string' && /^[a-f0-9]{32}$/.test(msg.registryId) ? msg.registryId : undefined;
@@ -400,6 +412,10 @@ export class WebRTCTransport implements Transport {
               if (this.cancelSignalingAttempt === cancel) this.cancelSignalingAttempt = null;
               this.reconnectAttempts = 0;
               this.setStatus('connected');
+              // Contact consent survives a failed ICE route. Revoking it on
+              // failover makes simultaneous approved peers deny each other.
+              if (this.privatePresence) for (const peerAddress of this.presencePeers)
+                this.wsSend({ type: 'presence_allow', to: peerAddress });
               for (const peerAddress of new Set([...this.desiredPeers, ...this.queuedSends.keys()])) {
                 if (!this.connections.has(peerAddress)) {
                   void this.connect({ address: peerAddress, transport: 'webrtc', lastSeen: Date.now() })
@@ -407,6 +423,7 @@ export class WebRTCTransport implements Transport {
                 } else {
                   // Keep presence notifications after signaling reconnects
                   // without interrupting a DataChannel that survived offline.
+                  if (this.privatePresence) this.wsSend({ type: 'presence_allow', to: peerAddress });
                   this.wsSend({ type: 'watch_peer', to: peerAddress });
                 }
               }
@@ -586,6 +603,7 @@ export class WebRTCTransport implements Transport {
         break;
       }
       case 'connect_request':
+        if (!this.routing && !this.desiredPeers.has(msg.from)) break;
         if (this.routing && !this.routing.admitPeer(msg.from)) break;
         if (this.myAddress < msg.from && !this.connections.has(msg.from)) {
           this.desiredPeers.add(msg.from);
@@ -742,6 +760,7 @@ export class WebRTCTransport implements Transport {
 
   private async handleOffer(fromAddress: string, attemptId: string, sdp: RTCSessionDescriptionInit): Promise<void> {
     if (!attemptId || !sdp || fromAddress >= this.myAddress) return;
+    if (!this.routing && !this.desiredPeers.has(fromAddress)) return;
     if (this.routing && !this.routing.admitPeer(fromAddress)) return;
     if (this.attemptIds.get(fromAddress) === attemptId) return;
     this.desiredPeers.add(fromAddress);
@@ -798,6 +817,7 @@ export class WebRTCTransport implements Transport {
 
   private async handleCandidate(fromAddress: string, attemptId: string, candidate: RTCIceCandidateInit): Promise<void> {
     if (!attemptId || !candidate) return;
+    if (this.routing ? !this.routing.admitPeer(fromAddress) : !this.desiredPeers.has(fromAddress)) return;
 
     const pc = this.connections.get(fromAddress);
 

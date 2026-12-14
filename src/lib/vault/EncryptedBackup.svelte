@@ -2,6 +2,8 @@
   import { tr as i18n } from '$lib/i18n/language';
   import { onMount } from 'svelte';
   import { loadVault } from './vault';
+  import PasswordField from './PasswordField.svelte';
+  import { passwordPolicyError } from './password-policy';
   import { backupFileName, createEncryptedBackup } from './encrypted-backup';
   import BackupReader from './BackupReader.svelte';
   import type { OpenedBackup } from './encrypted-backup';
@@ -34,8 +36,8 @@
   }
   async function prepareBackup(): Promise<void> {
     if (busy || !password) return;
-    if (separatePassword && (filePassword.length < 8 || filePassword.length > 1024 || filePassword !== confirmFilePassword)) {
-      error = 'Пароль файла должен быть от 8 до 1024 символов; подтверждение должно совпадать.'; return;
+    if (separatePassword && (passwordPolicyError(filePassword) || filePassword !== confirmFilePassword)) {
+      error = 'Пароль файла должен быть от 10 до 256 символов; подтверждение должно совпадать.'; return;
     }
     const entered = password;
     const protection = separatePassword ? filePassword : entered;
@@ -71,7 +73,7 @@
       if (work === token) {
         const code = cause instanceof Error ? cause.message : '';
         error = code === 'backup_password_short'
-          ? 'Для резервного файла нужен пароль от 8 символов. Укажите отдельный пароль файла или смените пароль аккаунта.'
+          ? 'Для резервного файла нужен пароль от 10 до 256 символов. Укажите отдельный пароль файла или смените пароль аккаунта.'
           : code === 'backup_account_mismatch'
             ? 'Сохранённый аккаунт не совпадает с открытым. Войдите в нужный аккаунт и повторите создание копии.'
             : 'Не удалось создать файл. Введите пароль и попробуйте ещё раз.';
@@ -113,7 +115,7 @@
       <label>{$i18n.text("Текущий пароль")} <input type="password" bind:value={password} autocomplete="current-password" disabled={busy} /></label>
       <p><label><input type="checkbox" bind:checked={separatePassword} disabled={busy} onchange={() => { filePassword = ''; confirmFilePassword = ''; }} /> {$i18n.text("Отдельный пароль файла доступа")}</label></p>
       {#if separatePassword}
-        <p><label>{$i18n.text("Пароль файла доступа")} <input type="password" bind:value={filePassword} autocomplete="new-password" minlength="8" maxlength="1024" disabled={busy} /></label></p>
+        <PasswordField id="access-file-new-password" label={$i18n.text("Пароль файла доступа")} bind:value={filePassword} disabled={busy} />
         <p><label>{$i18n.text("Повторите пароль файла доступа")} <input type="password" bind:value={confirmFilePassword} autocomplete="new-password" maxlength="1024" disabled={busy} /></label></p>
       {/if}
       <p><small>{separatePassword ? $i18n.text("Файл будет защищён отдельным паролем. Без него восстановление из файла невозможно.") : $i18n.text("Файл будет защищён текущим паролем аккаунта.")}</small></p>

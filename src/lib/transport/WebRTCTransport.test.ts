@@ -25,6 +25,7 @@ class FakeWebSocket {
   static hangingUrls = new Set<string>();
   static wrongProbeProtocol = false;
   static introductionProtocol: string | undefined;
+  static presenceProtocol: string | undefined;
 
   readyState = FakeWebSocket.OPEN;
   bufferedAmount = 0;
@@ -58,11 +59,11 @@ class FakeWebSocket {
         data: JSON.stringify(typeof message.address === 'string' && message.address.startsWith('mesh1') &&
           !FakeWebSocket.legacyRegistration
           ? { type: 'register_challenge', address: message.address, challenge: 'a'.repeat(64) }
-          : { type: 'registered', address: message.address, ...(FakeWebSocket.registrationIceMode ? { iceMode: FakeWebSocket.registrationIceMode } : {}) }),
+          : { type: 'registered', address: message.address, presenceProtocol: FakeWebSocket.presenceProtocol, ...(FakeWebSocket.registrationIceMode ? { iceMode: FakeWebSocket.registrationIceMode } : {}) }),
       }));
     } else if (message.type === 'register_proof') {
       queueMicrotask(() => this.onmessage?.({
-        data: JSON.stringify({ type: 'registered', address: message.address, attachmentProtocol: ATTACHMENT_PROTOCOL, introductionProtocol:FakeWebSocket.introductionProtocol, ...(FakeWebSocket.registrationIceMode ? { iceMode: FakeWebSocket.registrationIceMode } : {}) }),
+        data: JSON.stringify({ type: 'registered', address: message.address, presenceProtocol: FakeWebSocket.presenceProtocol, attachmentProtocol: ATTACHMENT_PROTOCOL, introductionProtocol:FakeWebSocket.introductionProtocol, ...(FakeWebSocket.registrationIceMode ? { iceMode: FakeWebSocket.registrationIceMode } : {}) }),
       }));
     }
   }
@@ -190,6 +191,7 @@ describe('WebRTC peer session', () => {
     FakeWebSocket.hangingUrls.clear();
     FakeWebSocket.wrongProbeProtocol = false;
     FakeWebSocket.introductionProtocol = undefined;
+    FakeWebSocket.presenceProtocol = undefined;
     FakePeerConnection.instances = [];
     FakePeerConnection.manualGathering = false;
     vi.stubGlobal('WebSocket', FakeWebSocket);
@@ -200,6 +202,32 @@ describe('WebRTC peer session', () => {
     vi.useRealTimers();
     vi.unstubAllGlobals();
     vi.unstubAllEnvs();
+  });
+
+  it('does not allocate ICE connections or candidate queues for an unselected peer', async () => {
+    const transport = new WebRTCTransport(); await transport.init('rPeer');
+    const socket = FakeWebSocket.instances[0];
+    socket.emit({ type: 'connect_request', from: 'rZed', to: 'rPeer' });
+    socket.emit({ type: 'offer', from: 'rAlice', to: 'rPeer', attemptId: 'unwanted', sdp: { type: 'offer', sdp: 'unwanted' } });
+    for (let i = 0; i < 100; i++) socket.emit({ type: 'candidate', from: `rUnknown${i}`, to: 'rPeer', attemptId: 'unwanted', candidate: { candidate: 'unwanted' } });
+    await Promise.resolve();
+    expect(FakePeerConnection.instances).toHaveLength(0);
+    expect((transport as any).pendingCandidates.size).toBe(0);
+    await transport.disconnect();
+  });
+
+  it('retains selected-peer consent during route failure and revokes it explicitly', async () => {
+    FakeWebSocket.presenceProtocol = 'automesh-private-presence-v1';
+    const transport = new WebRTCTransport(); await transport.init('rPeer');
+    const socket = FakeWebSocket.instances[0];
+    expect(socket.sent.some(frame => frame.type === 'presence_allow')).toBe(false);
+    await transport.connect({ address: 'rAlice', transport: 'webrtc', lastSeen: 0 });
+    expect(socket.sent.slice(-2)).toEqual([{ type: 'presence_allow', to: 'rAlice' }, { type: 'connect_request', to: 'rAlice', from: 'rPeer' }]);
+    transport.releasePeer('rAlice');
+    expect(socket.sent.at(-1)?.type).not.toBe('presence_revoke');
+    transport.revokePeer('rAlice');
+    expect(socket.sent.at(-1)).toEqual({ type: 'presence_revoke', to: 'rAlice' });
+    await transport.disconnect();
   });
 
   it('includes LAN candidates in the offer SDP before sending it', async () => {
@@ -235,6 +263,7 @@ describe('WebRTC peer session', () => {
     vi.stubEnv('VITE_MESH_ICE_MODE', 'lan');
     const transport = new WebRTCTransport();
     await transport.init('rPeer');
+    await transport.connect({ address: 'rAlice', transport: 'webrtc', lastSeen: 0 });
     const socket = FakeWebSocket.instances[0];
     socket.emit({ type: 'offer', from: 'rAlice', to: 'rPeer', attemptId: 'attempt-789', sdp: { type: 'offer', sdp: 'incoming' } });
     await vi.waitFor(() => expect(FakePeerConnection.instances[0]?.localDescription).not.toBeNull());
@@ -564,6 +593,8 @@ describe('WebRTC peer session', () => {
   it('starts an offer when a higher address requests a connection', async () => {
     const transport = new WebRTCTransport();
     await transport.init('rAlice');
+    // The application already selected this contact before incoming signaling.
+    (transport as any).desiredPeers.add('rPeer');
     const socket = FakeWebSocket.instances[0];
     socket.emit({ type: 'connect_request', from: 'rPeer', to: 'rAlice' });
 

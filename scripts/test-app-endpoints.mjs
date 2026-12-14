@@ -46,8 +46,9 @@ async function connect(url, origin) {
   response = nextMessage(socket);
   socket.send(JSON.stringify({ type: 'register_proof', address, publicKey: Buffer.from(publicKey).toString('hex'),
     signature: Buffer.from(signature).toString('hex') }));
-  assert.equal((await response).type, 'registered');
-  return { socket, address };
+  const registered = await response;
+  assert.equal(registered.type, 'registered');
+  return { socket, address, presenceProtocol: registered.presenceProtocol };
 }
 try {
   const [lanHtml, localHtml] = await Promise.all([page(lan), page(local)]);
@@ -68,6 +69,12 @@ try {
       new URL('/signal', origin).href.replace(/^http/, 'ws');
     const a = await connect(url(local, localHtml), local.origin);
     const b = await connect(url(lan, lanHtml), lan.origin);
+    if(b.presenceProtocol === 'automesh-private-presence-v1') {
+      const permission=nextMessage(b.socket);
+      b.socket.send(JSON.stringify({type:'presence_allow',to:a.address}));
+      b.socket.send(JSON.stringify({type:'permission_barrier'}));
+      assert.equal((await permission).reason,'unknown_type');
+    }
     const incoming = nextMessage(b.socket);
     a.socket.send(JSON.stringify({ type: 'connect_request', to: b.address }));
     assert.deepEqual(await incoming, { type: 'connect_request', to: b.address, from: a.address });
