@@ -28,6 +28,8 @@ describe('privacy-safe delivery diagnostics', () => {
     }
     expect(deliveryFailure(Error('unknown'))).not.toContain('подписи');
     expect(deliveryFailure(Error('invalid_courier_signature'))).toContain('не прошли проверку');
+    expect(deliveryFailure(Error('invalid_courier_job'))).toContain('дату и время');
+    expect(deliveryFailure(Error('invalid_courier_job'))).not.toContain('Подпись');
     const diagnostics={...emptyDeliveryDiagnostics(),failure:'same',remoteInboxFailure:'same',groupInboxFailure:'other'};
     expect(deliveryDiagnosticMessages(diagnostics,'same')).toEqual(['same','other']);
   });

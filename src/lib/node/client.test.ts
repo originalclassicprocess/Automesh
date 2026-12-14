@@ -3,6 +3,7 @@ import { homeNodeUrl, requireNodeNetwork, normalizeNodeInfo, nodeResponseError, 
 import { NODE_PROTOCOL } from './protocol.js';
 import { WebCryptoIdentity } from '$lib/identity/webcrypto';
 import { accountIdFromPublicKey } from '$lib/addressing/account-id.js';
+import {nodeRequestClock} from './request-clock';
 afterEach(()=>{vi.unstubAllGlobals();vi.restoreAllMocks();});
 describe('explicit home node addresses', () => {
   it('accepts secure explicit private endpoints', () => {
@@ -18,6 +19,22 @@ describe('explicit home node addresses', () => {
   });
 });
 describe('untrusted node boundary',()=>{
+  it('learns only the matching HTTPS node clock even when an authenticated operation is rejected',async()=>{
+    const identity=new WebCryptoIdentity();await identity.create();
+    const address=await accountIdFromPublicKey(await identity.getPublicKeyBytes()),server=Date.now();
+    vi.spyOn(Date,'now').mockReturnValue(server+60000);
+    let calls=0;
+    vi.stubGlobal('fetch',vi.fn(async()=>++calls===1?new Response(JSON.stringify({nodeId:'c'.repeat(32),challenge:'b'.repeat(64),expiresAt:server+30000})):new Response(JSON.stringify({error:'invalid_courier_job'}),{status:400})));
+    try{
+      await expect(signedNodeRequest('https://clock.example','c'.repeat(32),identity,address,'/outbox/status',{},new AbortController().signal)).rejects.toThrow('invalid_courier_job');
+      expect(nodeRequestClock.now('https://clock.example','c'.repeat(32))).toBeGreaterThanOrEqual(server);
+      expect(nodeRequestClock.now('https://clock.example','c'.repeat(32))).toBeLessThan(server+5000);
+      expect(nodeRequestClock.now('https://other.example','c'.repeat(32))).toBe(server+60000);
+      vi.stubGlobal('fetch',vi.fn(async()=>new Response(JSON.stringify({nodeId:'d'.repeat(32),challenge:'b'.repeat(64),expiresAt:server+30000}))));
+      await expect(signedNodeRequest('https://wrong-clock.example','c'.repeat(32),identity,address,'/outbox/status',{},new AbortController().signal)).rejects.toThrow('node_identity_changed');
+      expect(nodeRequestClock.now('https://wrong-clock.example','c'.repeat(32))).toBe(server+60000);
+    }finally{identity.dispose();}
+  });
   const info={protocol:NODE_PROTOCOL,nodeId:'a'.repeat(32),capabilities:['opaque-mailbox'],paired:false};
   it('keeps only typed public information, including legacy nodes without optional fields',()=>{
     const normalized=normalizeNodeInfo({...info,privateKey:'not-public',adminToken:'not-public',role:'home',adminPanel:false});

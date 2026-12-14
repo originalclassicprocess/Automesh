@@ -20,7 +20,7 @@ import { registrationProofBytes } from '$lib/transport/registration-proof.js';
 import { CourierController, type CourierDelivery, type CourierReply } from '$lib/node/courier-controller';
 import { RecoveryController } from '$lib/application/recovery';
 import { attachmentHash } from '$lib/node/attachment-crypto';
-import { ATTACHMENT_CHUNK_BYTES } from '$lib/node/attachment-protocol.js';
+import { ATTACHMENT_CHUNK_BYTES,ATTACHMENT_PROTOCOL } from '$lib/node/attachment-protocol.js';
 import { unbase64 } from '$lib/node/offline-crypto';
 import { emptyCourierState, restoreCourierState } from '$lib/node/courier-state';
 import { cipherDigest } from '$lib/node/offline-crypto';
@@ -134,7 +134,17 @@ describe('outgoing courier with authenticated LAN upload and real internet-relay
     const original=new Uint8Array(344110).fill(93),id=await a.sendFile(original);
     for(let i=0;i<4&&a.chats().byPeer[bob.address].messages[0].delivery!=='stored';i++)await a.worker.poll();
     expect(a.chats().byPeer[bob.address].messages[0].delivery).toBe('stored');
-    a.worker.stop();await a.worker.settled();b.acceptFiles(true);
+    a.worker.stop();await a.worker.settled();
+    await b.worker.poll();
+    const incoming=b.state().incomingFiles.find(r=>r.job.body.id===id)!;
+    // Same failure as a phone whose wall clock differs by one minute: HTTP
+    // authentication succeeds, but the nested short file request is rejected.
+    for(const skew of [-60000,60000]){
+      const request=await signCourier('attachment-request',{protocol:ATTACHMENT_PROTOCOL,from:bob.address,to:endpoint.address,
+        id:incoming.manifest.attachment.id,index:0,requestId:crypto.randomUUID().replaceAll('-',''),expiresAt:Date.now()+30000+skew},bob.identity);
+      await expect(signedNodeRequest(endpoint.url,endpoint.nodeId,bob.identity,bob.address,'/inbox/file/parts',{request},new AbortController().signal)).rejects.toThrow('invalid_courier_job');
+    }
+    b.acceptFiles(true);
     for(let i=0;i<5&&!b.files.has(id);i++)await b.worker.poll();
     expect(b.files.has(id),JSON.stringify({diagnostics:b.diagnostics(),parts:b.state().incomingFiles.map(r=>r.nextIndex)})).toBe(true);
     expect(b.files.get(id)).toEqual(original);
