@@ -17,7 +17,7 @@
   },
   "dependencies": {
     "@noble/curves": "2.4.0",
-    "@noble/post-quantum": "0.7.1",
+    "@noble/post-quantum": "0.8.0",
     "qrcode": "1.5.4",
     "ws": "8.23.1"
   },
